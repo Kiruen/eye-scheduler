@@ -1,9 +1,50 @@
-use std::{fs, os::windows::process::CommandExt, path::PathBuf, process::Command, sync::Mutex};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Mutex,
+    },
+    time::{Duration, UNIX_EPOCH},
+};
+use tauri::Manager;
 
-static SYNTHESIS: Mutex<()> = Mutex::new(());
+static SYNTHESIS: Mutex<Option<SpeechWorker>> = Mutex::new(None);
+static FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const MAX_CACHED_AUDIO: usize = 256;
+const ENGINE: &str = "engine/sherpa-onnx-offline-tts.exe";
+const WORKER_SCRIPT: &str = "ocr/tts-worker.py";
+const WORKER_EXTENSION: &str = "ocr/tts-deps/sherpa_onnx/lib/_sherpa_onnx.cp311-win_amd64.pyd";
+const ENGINE_ARGS: &[&str] = &[
+    "--debug=0",
+    "--num-threads=2",
+    "--kokoro-model=model.int8.onnx",
+    "--kokoro-voices=voices.bin",
+    "--kokoro-tokens=tokens.txt",
+    "--kokoro-lexicon=lexicon-us-en.txt,lexicon-zh.txt",
+    "--tts-rule-fsts=phone-zh.fst,date-zh.fst,number-zh.fst",
+];
+const SYNTHESIS_ASSETS: &[&str] = &[
+    ENGINE,
+    "engine/onnxruntime.dll",
+    "engine/onnxruntime_providers_shared.dll",
+    "model/model.int8.onnx",
+    "model/voices.bin",
+    "model/tokens.txt",
+    "model/lexicon-us-en.txt",
+    "model/lexicon-zh.txt",
+    "model/phone-zh.fst",
+    "model/date-zh.fst",
+    "model/number-zh.fst",
+];
 
 #[tauri::command]
 pub async fn synthesize(
+    app: tauri::AppHandle,
     voice: u32,
     speed: f32,
     text: String,
@@ -16,47 +57,234 @@ pub async fn synthesize(
     {
         return Err("请使用列表中的角色、有效语速和 1–100 字的试听内容。".into());
     }
+    let cache_dir = app.path().app_cache_dir().ok().map(|path| path.join("tts"));
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = SYNTHESIS.try_lock().map_err(|_| "上一条语音仍在合成")?;
         let root = root()?;
-        let model = root.join("model");
-        let temp =
-            std::env::temp_dir().join(format!("eyescheduler-voice-{}.wav", std::process::id()));
-        let output = Command::new(root.join("engine/sherpa-onnx-offline-tts.exe"))
-            .current_dir(&model)
+        let args = [
+            format!("--sid={voice}"),
+            format!("--kokoro-length-scale={}", speed.recip()),
+        ];
+        let pack_revision = pack_revision(&root).ok();
+        let cache = cache_dir
+            .zip(pack_revision.as_ref())
+            .map(|(dir, revision)| cache_path(&dir, revision, &args, &text));
+        if let Some(audio) = cache.as_deref().and_then(read_cached_audio) {
+            return Ok(tauri::ipc::Response::new(audio));
+        }
+
+        // Requests for the same uncached clip can reuse the first synthesis.
+        let mut worker = SYNTHESIS.lock().map_err(|_| "语音合成暂时不可用")?;
+        if let Some(audio) = cache.as_deref().and_then(read_cached_audio) {
+            return Ok(tauri::ipc::Response::new(audio));
+        }
+
+        let audio = pack_revision
+            .as_ref()
+            .and_then(|revision| worker_audio(&mut worker, &root, revision, voice, speed, &text))
+            .map(Ok)
+            .unwrap_or_else(|| run_engine(&root, &args, &text))?;
+        if let Some(cache) = cache {
+            store_audio(&cache, &audio);
+        }
+        Ok(tauri::ipc::Response::new(audio))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn cache_path(dir: &Path, revision: &str, args: &[String], text: &str) -> PathBuf {
+    let mut hash = Sha256::new();
+    for part in ENGINE_ARGS
+        .iter()
+        .copied()
+        .chain(args.iter().map(String::as_str))
+        .chain([revision, text])
+    {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    dir.join(format!("{:x}.wav", hash.finalize()))
+}
+
+fn pack_revision(root: &Path) -> std::io::Result<String> {
+    let mut hash = Sha256::new();
+    // Metadata invalidates clips and the resident model after a voice pack update.
+    let assets = SYNTHESIS_ASSETS.iter().copied().chain(
+        [WORKER_SCRIPT, WORKER_EXTENSION]
+            .into_iter()
+            .filter(|asset| root.join(asset).is_file()),
+    );
+    for asset in assets {
+        let metadata = fs::metadata(root.join(asset))?;
+        hash.update(asset);
+        hash.update(metadata.len().to_le_bytes());
+        let modified = metadata
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        hash.update(modified.as_nanos().to_le_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+struct SpeechWorker {
+    revision: String,
+    child: Child,
+    input: ChildStdin,
+    responses: mpsc::Receiver<String>,
+}
+
+impl SpeechWorker {
+    fn start(root: &Path, revision: &str) -> Option<Self> {
+        if !root.join(WORKER_SCRIPT).is_file() || !root.join(WORKER_EXTENSION).is_file() {
+            return None;
+        }
+        let mut child = Command::new(root.join("ocr/python.exe"))
+            .current_dir(root.join("model"))
             .creation_flags(0x08000000)
-            .args([
-                "--debug=0",
-                "--num-threads=2",
-                "--kokoro-model=model.int8.onnx",
-                "--kokoro-voices=voices.bin",
-                "--kokoro-tokens=tokens.txt",
-                "--kokoro-data-dir=espeak-ng-data",
-                "--kokoro-dict-dir=dict",
-                "--kokoro-lexicon=lexicon-us-en.txt,lexicon-zh.txt",
-                "--tts-rule-fsts=phone-zh.fst,date-zh.fst,number-zh.fst",
-            ])
-            .arg(format!("--sid={voice}"))
-            .arg(format!("--kokoro-length-scale={}", speed.recip()))
+            .args(["-X", "utf8"])
+            .arg(root.join(WORKER_SCRIPT))
+            .args(ENGINE_ARGS)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let input = child.stdin.take().expect("piped worker input");
+        let output = child.stdout.take().expect("piped worker output");
+        let (sender, responses) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(Self {
+            revision: revision.into(),
+            child,
+            input,
+            responses,
+        })
+    }
+}
+
+impl Drop for SpeechWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn worker_audio(
+    worker: &mut Option<SpeechWorker>,
+    root: &Path,
+    revision: &str,
+    voice: u32,
+    speed: f32,
+    text: &str,
+) -> Option<Vec<u8>> {
+    let needs_model_load =
+        worker.as_ref().map(|process| process.revision.as_str()) != Some(revision);
+    if needs_model_load {
+        *worker = SpeechWorker::start(root, revision);
+    }
+    let process = worker.as_mut()?;
+    let temp = unique_path(&std::env::temp_dir(), "wav");
+    let request = serde_json::json!({ "voice": voice, "speed": speed, "text": text, "file": temp });
+    let timeout = Duration::from_secs(if needs_model_load { 120 } else { 60 });
+    let reply = writeln!(process.input, "{request}")
+        .ok()
+        .and_then(|_| process.responses.recv_timeout(timeout).ok());
+    let audio = match reply.as_deref() {
+        Some("saved") => read_cached_audio(&temp),
+        Some("failed") => None,
+        _ => {
+            *worker = None;
+            None
+        }
+    };
+    let _ = fs::remove_file(temp);
+    audio
+}
+
+fn read_cached_audio(path: &Path) -> Option<Vec<u8>> {
+    fs::read(path).ok().filter(|audio| is_wave(audio))
+}
+
+fn is_wave(audio: &[u8]) -> bool {
+    if audio.len() <= 44 || &audio[..4] != b"RIFF" || &audio[8..12] != b"WAVE" {
+        return false;
+    }
+    let declared_len = u32::from_le_bytes([audio[4], audio[5], audio[6], audio[7]]);
+    u64::from(declared_len) + 8 == audio.len() as u64
+}
+
+fn run_engine(root: &Path, args: &[String], text: &str) -> Result<Vec<u8>, String> {
+    let temp = unique_path(&std::env::temp_dir(), "wav");
+    let result = (|| {
+        let output = Command::new(root.join(ENGINE))
+            .current_dir(root.join("model"))
+            .creation_flags(0x08000000)
+            .args(ENGINE_ARGS)
+            .args(args)
             .arg(format!("--output-filename={}", temp.display()))
             .arg(text)
             .output()
             .map_err(|error| error.to_string())?;
-        let result = if output.status.success() {
-            fs::read(&temp)
-                .map(tauri::ipc::Response::new)
-                .map_err(|error| error.to_string())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr)
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr)
                 .chars()
                 .take(500)
-                .collect())
-        };
-        let _ = fs::remove_file(temp);
-        result
-    })
-    .await
-    .map_err(|error| error.to_string())?
+                .collect());
+        }
+        read_cached_audio(&temp).ok_or_else(|| "语音引擎未生成有效的 WAV 音频。".into())
+    })();
+    let _ = fs::remove_file(temp);
+    result
+}
+
+fn unique_path(dir: &Path, extension: &str) -> PathBuf {
+    let sequence = FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    dir.join(format!(
+        "eyescheduler-voice-{}-{now}-{sequence}.{extension}",
+        std::process::id()
+    ))
+}
+
+fn store_audio(path: &Path, audio: &[u8]) {
+    let Some(dir) = path.parent() else { return };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let staging = unique_path(dir, "part");
+    let saved = fs::write(&staging, audio).and_then(|_| fs::rename(&staging, path));
+    if saved.is_err() {
+        let _ = fs::remove_file(staging);
+        return;
+    }
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut clips: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()?.to_str()? != "wav" {
+                return None;
+            }
+            Some((entry.metadata().ok()?.modified().ok()?, path))
+        })
+        .collect();
+    let overflow = clips.len().saturating_sub(MAX_CACHED_AUDIO);
+    if overflow > 0 {
+        clips.sort_unstable();
+        for (_, clip) in clips.into_iter().take(overflow) {
+            let _ = fs::remove_file(clip);
+        }
+    }
 }
 
 fn root() -> Result<PathBuf, String> {
