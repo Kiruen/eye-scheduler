@@ -46,6 +46,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom
 
 左侧「语音设置」可选择普通话角色，调整语速、音量和逐状态播报。系统事件页也能逐类开启播报。Kokoro 82M INT8 在本地 CPU 运行，角色主要靠音色、语速和文案表情区分。语音模型没有显式情绪参数。右侧接口和视觉面板共用可取消倒计时，默认 3 秒。
 
+相同文本、音色、语速和语音包版本复用本地 WAV，音量在播放时应用。语音包中的常驻合成进程按需加载模型，后续新文案可复用已加载的模型。已有的旧版语音包可继续通过离线命令行合成。
+
+「闭眼中」可试听短播报，并选择每次进入休息时自动读一次当前等待状态。启用时会准备音频缓存。语速可在「语音设置」中调整到 0.75×–4×。
+
 带模型的 Windows x64 发布目录应同时包含 eye-scheduler.exe 和 voice-pack。构建机准备模型时需要 Python 3.11 和网络，生成后的发布目录供本机离线使用。
 
 ~~~powershell
@@ -57,3 +61,13 @@ Copy-Item src-tauri/target/release/eye-scheduler.exe dist/eye-scheduler.exe
 「画面与模型」包含无桌面依赖的 OCR 样例，以及实际主屏热点试验。PP-OCRv6 small 检测和识别模型只分析热点裁剪区域；合成与 OCR 均在后台按需启动，不进入快速唤醒通路。LightGBM 和 MobileNetV3 的桌面状态分类仍需要采集并标注工作样本，选型保留在技术文档中。
 
 [Kokoro 模型说明](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html) · [RapidOCR](https://github.com/RapidAI/RapidOCR)
+
+「画面与模型」可用本机 Qwen3.5 2B 对热点文字做摘要，或根据一帧主屏画面给出调度建议。可在模型面板调整思考开关和推理参数。[本地模型安装与操作](docs/local-model.md)
+
+同页的「摄像头视线」可手动开启 YOLO 睁闭眼识别。校准后，面板显示估算的连续与累计看屏时间。[摄像头视线安装与校准](docs/gaze-tracking.md)
+
+## Jev 调度建议
+
+启动 EyeScheduler 前在进程环境中设置 `TYPESAFE_API_KEY`，进入「系统事件」并点击「获取建议」。该操作向 TypeSafe 发送调度模式、阶段、阶段持续时间、输入空闲时长和最近两秒的事件类型计数。界面显示 Jev 选项、置信度和往返耗时。低于 80% 的建议标为需要复核。调度、唤醒和音频提示由本地状态机独立执行。
+
+[TypeSafe System One API](https://api.typesafe.ai/docs)

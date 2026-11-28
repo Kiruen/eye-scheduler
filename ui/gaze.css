@@ -1,0 +1,59 @@
+.gaze-panel {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid #304a4b;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #172b2d, #121e24 68%);
+}
+.gaze-panel h3 { font-size: 15px; }
+.gaze-state {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid #4a5d62;
+  border-radius: 20px;
+  color: #bdd0d0;
+  font-size: 11px;
+}
+.gaze-panel[data-running=true] .gaze-state {
+  background: #213e33;
+  border-color: #4f7b69;
+  color: var(--mint);
+}
+.gaze-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin: 12px 0;
+}
+.gaze-metrics div {
+  padding: 8px 9px;
+  border: 1px solid #2d444a;
+  border-radius: 7px;
+  background: #142126;
+}
+.gaze-metrics dt { color: #aec2c4; font-size: 11px; }
+.gaze-metrics dd {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.gaze-metrics [data-gaze-status=screen] { color: var(--mint); }
+.gaze-metrics [data-gaze-status=away] { color: var(--amber); }
+.gaze-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gaze-controls label { color: #c2d0d1; font-size: 12px; }
+.gaze-controls input {
+  width: 48px;
+  padding: 5px;
+  border: 1px solid #40565b;
+  border-radius: 6px;
+  background: #111c22;
+  color: var(--text);
+}
+.gaze-controls button { padding: 6px 9px; font-size: 12px; }
+.gaze-feedback { color: var(--amber); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gaze-feedback:not(:empty), .gaze-help { margin-top: 8px; }
+.gaze-help { color: #a9babb; font-size: 12px; }
+@media (max-width: 780px) {
+  .gaze-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

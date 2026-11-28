@@ -458,15 +458,41 @@ pub fn frame() -> Result<Vec<u8>, String> {
 }
 
 pub fn capture(out_w: usize, out_h: usize, region: [usize; 4]) -> Result<Vec<u8>, String> {
-    let mut rgba = vec![0u8; out_w * out_h * 4];
+    let (pixels, _, _) = capture_bgra(region, |_, _| (out_w, out_h))?;
+    Ok(pixels
+        .chunks_exact(4)
+        .map(|pixel| {
+            ((29 * pixel[0] as u16 + 150 * pixel[1] as u16 + 77 * pixel[2] as u16) >> 8) as u8
+        })
+        .collect())
+}
+
+pub fn screen_rgb(max_edge: usize) -> Result<(Vec<u8>, usize, usize), String> {
+    let (bgra, width, height) = capture_bgra([0, 0, FRAME_W, FRAME_H], |width, height| {
+        let edge = width.max(height).max(max_edge);
+        ((width * max_edge / edge).max(1), (height * max_edge / edge).max(1))
+    })?;
+    let rgb = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+    Ok((rgb, width, height))
+}
+
+fn capture_bgra(
+    region: [usize; 4],
+    size: impl FnOnce(usize, usize) -> (usize, usize),
+) -> Result<(Vec<u8>, usize, usize), String> {
     unsafe {
         let screen = GetDC(None);
         if screen.is_invalid() {
             return Err("GetDC 返回空句柄".into());
         }
-        let result = (|| -> Result<(), String> {
+        let result = (|| {
             let width = GetDeviceCaps(Some(screen), HORZRES);
             let height = GetDeviceCaps(Some(screen), VERTRES);
+            if width <= 0 || height <= 0 {
+                return Err("主屏分辨率不可用".into());
+            }
+            let (out_w, out_h) = size(width as usize, height as usize);
+            let mut bgra = vec![0u8; out_w * out_h * 4];
             let buffer = CreateCompatibleDC(Some(screen));
             if buffer.is_invalid() {
                 return Err("CreateCompatibleDC 失败".into());
@@ -504,7 +530,7 @@ pub fn capture(out_w: usize, out_h: usize, region: [usize; 4]) -> Result<Vec<u8>
                         image,
                         0,
                         out_h as u32,
-                        Some(rgba.as_mut_ptr().cast()),
+                        Some(bgra.as_mut_ptr().cast()),
                         &mut info,
                         DIB_RGB_COLORS,
                     )
@@ -513,7 +539,7 @@ pub fn capture(out_w: usize, out_h: usize, region: [usize; 4]) -> Result<Vec<u8>
                 };
                 let _ = DeleteObject(image.into());
                 if lines == out_h as i32 {
-                    Ok(())
+                    Ok((bgra, out_w, out_h))
                 } else {
                     Err("StretchBlt / GetDIBits 读取失败".into())
                 }
@@ -522,12 +548,6 @@ pub fn capture(out_w: usize, out_h: usize, region: [usize; 4]) -> Result<Vec<u8>
             result
         })();
         ReleaseDC(None, screen);
-        result?;
+        result
     }
-    Ok(rgba
-        .chunks_exact(4)
-        .map(|pixel| {
-            ((29 * pixel[0] as u16 + 150 * pixel[1] as u16 + 77 * pixel[2] as u16) >> 8) as u8
-        })
-        .collect())
 }

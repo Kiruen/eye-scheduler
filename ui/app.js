@@ -1,3 +1,11 @@
+import { mountLocalModel } from './local-model.js';
+
+import {mountJev} from './jev.js';
+
+import { mountInterfaceDocs } from './interface-docs.js';
+import { mountClosedEyes } from './closed-eyes.js';
+import { mountGaze } from './gaze.js';
+
 const core = window.__TAURI__?.core;
 const event = window.__TAURI__?.event;
 const app = document.querySelector('#app');
@@ -28,7 +36,7 @@ app.innerHTML = [
   '<header><div class="brand"><div class="mark" aria-hidden="true">◉</div><div><h1>EyeScheduler</h1><p>Windows 视觉调度实验台</p></div></div>',
   '<div class="header-actions"><div class="seg" aria-label="工作模式"><button data-mode="true" aria-pressed="true">场景演示</button><button data-mode="false" aria-pressed="false">实时桌面</button></div><button id="pin" class="outline pin" role="switch" aria-checked="false" aria-label="主面板置顶"><span aria-hidden="true"></span>置顶</button><button id="wake" class="outline">立即接管</button></div></header>',
   '<div class="workspace"><nav id="navigation" aria-label="功能导航"><button data-page="scheduler">视觉调度</button><button data-page="api">接口实测</button><button data-page="vision">画面与模型</button><button data-page="events">系统事件</button><button data-page="voice">语音设置</button></nav><section id="workspace-content"><div id="global-delay" class="delay" hidden><label>执行前延迟 <input id="probe-delay" type="number" min="0" max="60" step="1" value="3"> 秒</label><button id="probe-cancel" disabled>取消</button><span id="probe-countdown" role="status"></span></div>',
-  '<section id="voice-page" class="panel" hidden><div class="section-heading"><div><h2>语音设置</h2><p>Kokoro 82M INT8 · 本地普通话角色</p></div></div><div class="voice-fields"><label>角色 <select id="voice-id"><option value="3">中文女声 01</option><option value="4">中文女声 02</option><option value="5">中文女声 03</option></select></label><label>语速 <input id="voice-speed" type="number" min="0.75" max="1.25" step="0.05" value="1"></label><label>音量 <input id="voice-volume" type="range" min="0" max="100" value="65"></label><label><input id="voice-enabled" type="checkbox"> 自动播报</label><label><input id="voice-approval" type="checkbox" checked> 等待确认</label><label><input id="voice-done" type="checkbox" checked> 任务完成</label><label><input id="voice-timeout" type="checkbox"> 休息超时</label><label><input id="voice-candidate" type="checkbox"> 确认等待</label><label><input id="voice-mode" type="checkbox"> 模式切换</label><label><input id="voice-rest" type="checkbox"> 进入休息</label><label><input id="voice-dialog" type="checkbox"> 系统对话框</label><label><input id="voice-input" type="checkbox"> 键鼠活动</label><label><input id="voice-window" type="checkbox"> 窗口切换</label><label><input id="voice-manual" type="checkbox"> 手动接管</label><label><input id="voice-unknown" type="checkbox"> 阅读或未知状态</label><label><input id="voice-hotspot" type="checkbox"> 热点识别完成</label></div><label for="voice-text">试听文本</label><textarea id="voice-text" maxlength="100">嘿，任务完成啦！现在可以回来看看结果。</textarea><div class="actions"><button id="voice-preview">合成并试听</button><button id="voice-stop">停止</button></div><p id="voice-status" role="status"></p></section><p id="speech-notice" role="status"></p><div id="lab-page">',
+  '<section id="voice-page" class="panel" hidden><div class="section-heading"><div><h2>语音设置</h2><p>Kokoro 82M INT8 · 本地普通话角色</p></div></div><div class="voice-fields"><label>角色 <select id="voice-id"><option value="3">中文女声 01</option><option value="4">中文女声 02</option><option value="5">中文女声 03</option></select></label><label>语速 <input id="voice-speed" type="number" min="0.75" max="4" step="0.05" value="1"></label><label>音量 <input id="voice-volume" type="range" min="0" max="100" value="65"></label><label><input id="voice-enabled" type="checkbox"> 自动播报</label><label><input id="voice-approval" type="checkbox" checked> 等待确认</label><label><input id="voice-done" type="checkbox" checked> 任务完成</label><label><input id="voice-timeout" type="checkbox"> 休息超时</label><label><input id="voice-candidate" type="checkbox"> 确认等待</label><label><input id="voice-mode" type="checkbox"> 模式切换</label><label><input id="voice-rest" type="checkbox"> 进入休息</label><label><input id="voice-dialog" type="checkbox"> 系统对话框</label><label><input id="voice-input" type="checkbox"> 键鼠活动</label><label><input id="voice-window" type="checkbox"> 窗口切换</label><label><input id="voice-manual" type="checkbox"> 手动接管</label><label><input id="voice-unknown" type="checkbox"> 阅读或未知状态</label><label><input id="voice-hotspot" type="checkbox"> 热点识别完成</label></div><label for="voice-text">试听文本</label><textarea id="voice-text" maxlength="100">嘿，任务完成啦！现在可以回来看看结果。</textarea><div class="actions"><button id="voice-preview">合成并试听</button><button id="voice-stop">停止</button></div><p id="voice-status" role="status"></p></section><p id="speech-notice" role="status"></p><div id="lab-page">',
   '<section class="overview" id="scheduler-overview"><div class="hero" id="hero"><div class="hero-top"><span class="eyebrow">调度状态</span><span class="pill" id="active-mode">演示输入</span></div>',
   '<div class="hero-state"><div class="eye-icon" id="eye" aria-hidden="true"><i></i></div><div><h2 id="phase">正在连接</h2><p id="reason">等待 Rust 状态机</p></div></div>',
   '<div class="rail"><div id="fill"></div></div><div class="rail-note"><span id="phase-note">连接本机运行时</span><span id="phase-time">—</span></div></div>',
@@ -49,6 +57,29 @@ app.innerHTML = [
 ].join('');
 
 const $ = (selector) => document.querySelector(selector);
+const closedEyesNav = document.createElement('button');
+closedEyesNav.dataset.page = 'closed-eyes';
+closedEyesNav.textContent = '闭眼中';
+$('[data-page="scheduler"]').after(closedEyesNav);
+const paintClosedEyes = mountClosedEyes($('#lab-page'), core && {
+  prepare: synthesizeSpeech, speak, schedule: scheduleSpeech, stop: stopSpeech,
+});
+mountInterfaceDocs(app);
+mountGaze($('#vision-panel'), core);
+$('#replay').dataset.techDoc = 'replay';
+$('#voice-preview').dataset.techDoc = 'synthesize';
+$('#hotspot-voice').dataset.techDoc = 'synthesize';
+for (const family of ['win', 'uia']) {
+  for (const action of ['start', 'stop']) $('#' + family + '-' + action).dataset.techDoc = family + '-listen';
+}
+
+const eventTypes = document.createElement('details');
+eventTypes.id = 'event-types';
+eventTypes.innerHTML = '<summary>播报事件类型 <span id="event-type-count"></span></summary>';
+const eventChoices = $('#event-filters');
+eventChoices.before(eventTypes);
+eventTypes.append(eventChoices);
+
 const put = (selector, text) => { $(selector).textContent = text; };
 const short = (number, digits = 2) => Number(number).toFixed(digits);
 let snapshot;
@@ -68,6 +99,7 @@ function paint(state) {
     scheduleSpeech('可以闭眼休息一下。');
   }
   if (snapshot?.state === 'resting' && state.state !== 'resting') stopSpeech(false);
+  paintClosedEyes(snapshot?.state, state.state);
   if (snapshot && state.lastWake?.id !== previousWake) {
     const reason = state.lastWake?.reason ?? '';
     const entries = [
@@ -255,15 +287,15 @@ function cancelProbe() {
   $('#probe-cancel').disabled = true;
   put('#probe-countdown', '');
 }
-function queueProbe(api) {
+function queueProbe(api, run = () => probe(api), label) {
   cancelProbe();
   const delay = Math.max(0, Math.min(60, Number($('#probe-delay').value) || 0));
-  if (!delay || api === 'fixture') { void probe(api); return; }
-  const name = probes.find(item => item[0] === api)?.[1] ?? ({hotspot:'热点文字', hotspot_fixture:'OCR 样例', frame:'主屏采集'}[api] ?? api);
+  if (!delay || api === 'fixture') { void run(); return; }
+  const name = label ?? probes.find(item => item[0] === api)?.[1] ?? ({hotspot:'热点文字', hotspot_fixture:'OCR 样例', frame:'主屏采集'}[api] ?? api);
   const deadline = performance.now() + delay * 1000;
   const update = () => {
     const remaining = Math.ceil((deadline - performance.now()) / 1000);
-    if (remaining <= 0) { cancelProbe(); void probe(api); return; }
+    if (remaining <= 0) { cancelProbe(); void run(); return; }
     put('#probe-countdown', name + '将在 ' + remaining + ' 秒后开始');
   };
   pendingProbe = {timer: setInterval(update, 100)};
@@ -276,6 +308,10 @@ let newestEvent = 0;
 let nextEventSpeech = 0;
 let eventFilters = '';
 const eventPreferences = new Set(JSON.parse(localStorage.getItem('event-types') || '[]'));
+function showEventTypeCount() {
+  put('#event-type-count', eventPreferences.size ? '已选 ' + eventPreferences.size + ' 项' : '未选择');
+}
+showEventTypeCount();
 $('#event-speech').checked = localStorage.getItem('event-speech') === 'true';
 $('#event-speech').onchange = () => localStorage.setItem('event-speech', String($('#event-speech').checked));
 function showPage(page) {
@@ -283,7 +319,8 @@ function showPage(page) {
   activePage = page;
   $('#global-delay').hidden = !['api','vision'].includes(page);
   for (const [id, target] of [['scheduler-overview','scheduler'],['scheduler-panel','scheduler'],
-    ['api-panel','api'],['vision-panel','vision'],['events-panel','events'],['voice-page','voice']]) {
+    ['api-panel','api'],['vision-panel','vision'],['events-panel','events'],['voice-page','voice'],
+    ['closed-eyes-panel','closed-eyes']]) {
     $('#' + id).hidden = page !== target;
   }
   for (const control of document.querySelectorAll('[data-page]')) {
@@ -318,28 +355,38 @@ function paintEvents(state) {
         if (checkbox.checked) eventPreferences.add(item.event);
         else eventPreferences.delete(item.event);
         localStorage.setItem('event-types', JSON.stringify([...eventPreferences]));
+        showEventTypeCount();
       };
       label.append(checkbox, ' ' + item.description + (item.registered ? '' : item.enabled === false ? '（已注销）' : '（未注册）'));
-      label.title = '勾选后允许该事件语音播报 · ' + item.event;
+      label.dataset.techDoc = 'event:' + item.event;
       return label;
     }));
   }
   const list = $('#event-list');
   if (list.dataset.latest === String(newestEvent)) return;
   list.dataset.latest = newestEvent;
-  const open = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.eventId));
-  list.replaceChildren(...events.slice(0, 60).map(item => {
+  const current = events.slice(0, 60);
+  const ids = new Set(current.map(item => String(item.id)));
+  const existing = new Set();
+  for (const row of list.children) {
+    if (ids.has(row.dataset.eventId)) existing.add(row.dataset.eventId);
+  }
+  const incoming = current.filter(item => !existing.has(String(item.id))).map(item => {
     const widget = document.createElement('details');
     widget.dataset.eventId = item.id;
-    widget.open = open.has(String(item.id));
     const title = document.createElement('summary');
+    title.dataset.techDoc = 'event:' + item.event;
     title.textContent = '+' + (item.sessionMs / 1000).toFixed(2) + 's · ' + item.description +
       (item.title ? ' · ' + item.title : '') + ' · ' + (item.hwnd ?? item.source ?? '');
     const data = document.createElement('pre');
     data.textContent = JSON.stringify(item, null, 2);
     widget.append(title, data);
     return widget;
-  }));
+  });
+  for (const row of Array.from(list.children)) {
+    if (!ids.has(row.dataset.eventId)) row.remove();
+  }
+  if (incoming.length) list.prepend(...incoming);
 }
 showPage('scheduler');
 function stopSpeech(report = true) {
@@ -347,12 +394,20 @@ function stopSpeech(report = true) {
   speechTimer = undefined;
   put('#speech-notice', '');
   speechGeneration++;
+  speechBusy = false;
   audio?.pause();
   if (report) put('#voice-status', '已停止播放');
 }
 function scheduleSpeech(text) {
   clearTimeout(speechTimer);
   speechTimer = setTimeout(() => { speechTimer = undefined; void speak(text); }, 300);
+}
+function synthesizeSpeech(text) {
+  return core.invoke('synthesize', {
+    voice: Number($('#voice-id').value),
+    speed: $('#voice-speed').valueAsNumber || 1,
+    text: Array.from(text.trim()).slice(0, 100).join(''),
+  });
 }
 async function speak(text) {
   clearTimeout(speechTimer);
@@ -363,18 +418,19 @@ async function speak(text) {
   put('#voice-status', '正在离线合成…');
   put('#speech-notice', '正在离线合成…');
   try {
-    const bytes = await core.invoke('synthesize', {voice: Number($('#voice-id').value),
-      speed: Number($('#voice-speed').value), text: text.trim().slice(0, 100)});
+    const bytes = await synthesizeSpeech(text);
     if (generation !== speechGeneration) return;
     const url = URL.createObjectURL(new Blob([bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes)], {type:'audio/wav'}));
     audio = new Audio(url);
     audio.volume = Number($('#voice-volume').value) / 100;
     try { await audio.play(); } finally { URL.revokeObjectURL(url); }
-    put('#voice-status', '离线合成已播放');
-    put('#speech-notice', '');
+    if (generation === speechGeneration) {
+      put('#voice-status', '离线合成已播放');
+      put('#speech-notice', '');
+    }
   } catch (error) {
     if (generation === speechGeneration) { put('#voice-status', String(error)); put('#speech-notice', String(error)); }
-  } finally { speechBusy = false; }
+  } finally { if (generation === speechGeneration) speechBusy = false; }
 }
 const messages = {
   start: {method:'turn/started',params:{threadId:'demo',turn:{id:'demo-turn',status:'inProgress'}}},
@@ -388,8 +444,13 @@ function chooseMessage() {
 chooseMessage();
 $('#message-choice').addEventListener('change', chooseMessage);
 $('#threshold').addEventListener('input', renderFrames);
+mountLocalModel($('#vision-panel'), core, queueProbe, () => {
+  if ($('#hotspot-result').hidden || $('#hotspot-voice').disabled) return '';
+  return $('#hotspot-text').textContent;
+});
 
 if (core && event) {
+  void mountJev(core, $('#events-panel'));
   $('#replay').onclick = async () => {
     try {
       const eventName = await core.invoke('replay', {line: $('#payload').value});

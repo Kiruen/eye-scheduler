@@ -1,0 +1,211 @@
+import argparse
+import json
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import sys
+from threading import Thread
+import time
+
+import cv2
+import mediapipe as mp
+import numpy as np
+import onnxruntime as ort
+
+
+class EyeDetector:
+    SIZE = 512
+
+    def __init__(self, path):
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        self.session = ort.InferenceSession(
+            str(path), sess_options=options, providers=["CPUExecutionProvider"]
+        )
+        self.input_name = self.session.get_inputs()[0].name
+
+    def observe(self, frame, points):
+        height, width = frame.shape[:2]
+        pixel = points * [width, height]
+        low, high = pixel.min(axis=0), pixel.max(axis=0)
+        margin = (high - low) * 0.12
+        x1, y1 = np.floor(np.maximum(low - margin, 0)).astype(int)
+        x2, y2 = np.ceil(np.minimum(high + margin, [width, height])).astype(int)
+        if min(x2 - x1, y2 - y1) < 48:
+            return "unknown", None
+        crop = frame[y1:y2, x1:x2]
+        scale = self.SIZE / max(crop.shape[:2])
+        resized = cv2.resize(crop, None, fx=scale, fy=scale)
+        rh, rw = resized.shape[:2]
+        left, top = (self.SIZE - rw) // 2, (self.SIZE - rh) // 2
+        canvas = np.full((self.SIZE, self.SIZE, 3), 114, np.uint8)
+        canvas[top:top + rh, left:left + rw] = resized
+        tensor = np.ascontiguousarray(canvas[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
+        tensor /= 255
+        rows = self.session.run(None, {self.input_name: tensor})[0][0].T
+        if rows.shape[1] != 6:
+            raise ValueError("YOLO output must contain boxes and two class scores")
+        scores = rows[:, 4:].max(axis=1)
+        rows = rows[scores >= 0.50]
+        if not len(rows):
+            return "unknown", None
+
+        # Associate eye detections with the two eye landmarks, excluding other faces.
+        eyes = np.asarray([(pixel[33] + pixel[133]) / 2, (pixel[362] + pixel[263]) / 2])
+        eyes = (eyes - [x1, y1]) * scale + [left, top]
+        indices = []
+        for eye in eyes:
+            offsets = np.abs(rows[:, :2] - eye)
+            inside = np.all(offsets <= rows[:, 2:4] * 0.65, axis=1)
+            if not inside.any():
+                return "unknown", None
+            indices.append(int(np.argmax(np.where(inside, rows[:, 4:].max(axis=1), -1))))
+        if indices[0] == indices[1]:
+            return "unknown", None
+        eye_scores = rows[indices, 4:]
+        labels = eye_scores.argmax(axis=1)
+        if labels[0] != labels[1]:
+            return "unknown", None
+        state = "open" if labels[0] == 1 else "closed"
+        return state, float(eye_scores.max(axis=1).min())
+
+
+def gaze_features(points):
+    # Project each iris onto the eye's axes, measured in units of eye width.
+    offsets = []
+    for first, second, iris in [(33, 133, 468), (362, 263, 473)]:
+        axis = points[second] - points[first]
+        width = np.linalg.norm(axis)
+        if width < 0.02:
+            return None
+        axis /= width
+        delta = points[iris] - (points[first] + points[second]) / 2
+        offsets.append([delta @ axis / width, delta @ [-axis[1], axis[0]] / width])
+    center = (points[468] + points[473]) / 2
+    distance = np.linalg.norm(points[468] - points[473])
+    if distance < 0.05:
+        return None
+    head = (points[1] - center) / distance
+    return np.asarray([*np.mean(offsets, axis=0), *head], dtype=float)
+
+
+class GazeSession:
+    def __init__(self):
+        self.baseline = None
+        self.samples = []
+        self.deadline = None
+        self.current = self.total = 0.0
+        self.last_time = None
+        self.was_screen = False
+
+    def calibrate(self, now):
+        self.baseline = None
+        self.deadline = now + 3.0
+        self.samples.clear()
+        self.current = 0.0
+        self.was_screen = False
+
+    def update(self, eye, features, confidence, now):
+        error = None
+        if self.deadline is not None:
+            if features is not None:
+                self.samples.append(features)
+            if now >= self.deadline:
+                if len(self.samples) >= 5:
+                    self.baseline = np.median(self.samples, axis=0)
+                else:
+                    error = "校准需要稳定、清晰的双眼检测，请正对屏幕重试。"
+                self.deadline = None
+                self.samples.clear()
+
+        gaze = "unknown"
+        if eye == "closed":
+            gaze = "away"
+        elif features is not None and self.baseline is not None:
+            delta = abs(features - self.baseline)
+            if np.all(delta <= [0.15, 0.10, 0.28, 0.24]):
+                gaze = "screen"
+            elif np.any(delta > [0.20, 0.14, 0.37, 0.32]):
+                gaze = "away"
+
+        interval = 0 if self.last_time is None else now - self.last_time
+        if gaze == "screen" and self.was_screen and interval <= 0.75:
+            self.current += interval
+            self.total += interval
+        else:
+            self.current = 0.0
+        self.was_screen = gaze == "screen"
+        self.last_time = now
+        return {
+            "eyeState": eye, "gazeState": gaze, "confidence": confidence,
+            "calibrating": self.deadline is not None, "calibrated": self.baseline is not None,
+            "currentMs": round(self.current * 1000), "totalMs": round(self.total * 1000),
+        }, error
+
+
+def send(data):
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+
+
+def main(camera_index):
+    commands = SimpleQueue()
+
+    def read_commands():
+        for line in sys.stdin:
+            commands.put(line.strip())
+        commands.put("stop")
+
+    Thread(target=read_commands, daemon=True).start()
+    cv2.setNumThreads(1)
+    detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"))
+    state = GazeSession()
+    camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+    if not camera.isOpened():
+        camera.release()
+        camera = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
+    try:
+        if not camera.isOpened():
+            raise RuntimeError(f"无法打开摄像头 #{camera_index}，请检查设备和 Windows 相机权限。")
+        camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        calibration_error = None
+        with mp.solutions.face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True) as mesh:
+            while True:
+                try:
+                    command = commands.get_nowait()
+                except Empty:
+                    command = None
+                if command == "stop":
+                    break
+                if command == "calibrate":
+                    state.calibrate(time.monotonic())
+                    calibration_error = None
+
+                begin = time.monotonic()
+                ok, frame = camera.read()
+                if not ok:
+                    raise RuntimeError("摄像头未返回图像。")
+                result = mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                eye, confidence, features = "unknown", None, None
+                if result.multi_face_landmarks:
+                    points = np.asarray([(p.x, p.y) for p in result.multi_face_landmarks[0].landmark])
+                    eye, confidence = detector.observe(frame, points)
+                    if eye == "open":
+                        # Scale the axes consistently for non-square camera frames.
+                        features = gaze_features(points * [frame.shape[1] / frame.shape[0], 1])
+                snapshot, error = state.update(eye, features, confidence, time.monotonic())
+                if error:
+                    calibration_error = error
+                send(dict(snapshot, error=calibration_error))
+                time.sleep(max(0.0, 0.16 - (time.monotonic() - begin)))
+    finally:
+        camera.release()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("camera_index", type=int)
+    try:
+        main(parser.parse_args().camera_index)
+    except Exception as error:
+        send({"fatal": str(error)})
+        sys.exit(1)

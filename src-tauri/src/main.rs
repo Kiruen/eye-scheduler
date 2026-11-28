@@ -3,9 +3,12 @@
 mod codex;
 mod desktop;
 mod engine;
+mod gaze;
 mod graphics;
 mod hotspot;
 mod input_events;
+mod jev;
+mod local_model;
 mod native;
 mod speech;
 mod uia_events;
@@ -354,6 +357,7 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
             let value = json!({
                 "demo": engine.demo, "state": engine.phase, "reason": engine.reason,
                 "phaseMs": ms(now.duration_since(engine.since)), "restCount": engine.rests,
+                "sessionMs": now.duration_since(started).as_millis(),
                 "restMs": ms(engine.rest_total + current_rest),
                 "idleMs": sample.as_ref().map(|value| value.idle_ms),
                 "cursor": sample.as_ref().map(|value| value.cursor),
@@ -371,9 +375,16 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![mode, scenario, replay, wake, snapshot, pin_dashboard, probe, speech::synthesize, uia_listen, windows_listen])
+        .invoke_handler(tauri::generate_handler![
+            mode, scenario, replay, wake, snapshot, pin_dashboard, probe,
+            speech::synthesize, uia_listen, windows_listen,
+            local_model::summarize_ocr, local_model::analyze_screen,
+            jev::jev_status, jev::jev_advise,
+            gaze::gaze_start, gaze::gaze_stop, gaze::gaze_snapshot, gaze::gaze_calibrate,
+        ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = gaze::gaze_stop();
                 window.app_handle().exit(0);
             }
         })
