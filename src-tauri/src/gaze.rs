@@ -78,12 +78,110 @@ static TRACKER: Mutex<Tracker> = Mutex::new(Tracker {
     stopped: None,
 });
 
+#[derive(Serialize)]
+pub struct CameraDevice {
+    index: u8,
+    id: String,
+    name: String,
+}
+
+fn camera_devices() -> windows::core::Result<Vec<CameraDevice>> {
+    use windows::{
+        core::{w, GUID},
+        Win32::{
+            Media::DirectShow::ICreateDevEnum,
+            System::{
+                Com::{
+                    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CreateBindCtx,
+                    StructuredStorage::IPropertyBag, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+                },
+                Variant::{VariantClear, VariantToStringAlloc, VARIANT},
+            },
+        },
+    };
+    const DEVICE_ENUM: GUID = GUID::from_u128(0x62be5d10_60eb_11d0_bd3b_00a0c911ce86);
+    const VIDEO_INPUT: GUID = GUID::from_u128(0x860bb310_5d01_11d0_bd3b_00a0c911ce86);
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let result = (|| {
+            let device_enum: ICreateDevEnum =
+                CoCreateInstance(&DEVICE_ENUM, None, CLSCTX_INPROC_SERVER)?;
+            let mut enumerator = None;
+            device_enum.CreateClassEnumerator(&VIDEO_INPUT, &mut enumerator, 0)?;
+            let Some(enumerator) = enumerator else {
+                return Ok(Vec::new());
+            };
+            let context = CreateBindCtx(0)?;
+            let mut devices = Vec::new();
+            for index in 0..=u8::MAX {
+                let mut item = [None];
+                let status = enumerator.Next(&mut item, None);
+                status.ok()?;
+                let Some(device) = item[0].take() else { break };
+                let id = device
+                    .GetDisplayName(&context, None)
+                    .ok()
+                    .and_then(|value| {
+                        let id = value.to_string().ok();
+                        CoTaskMemFree(Some(value.0.cast()));
+                        id
+                    })
+                    .unwrap_or_else(|| format!("camera-{index}"));
+                let name = device
+                    .BindToStorage::<_, _, IPropertyBag>(&context, None)
+                    .ok()
+                    .and_then(|bag| {
+                        let mut value = VARIANT::default();
+                        let name = bag
+                            .Read(w!("FriendlyName"), &mut value, None)
+                            .ok()
+                            .and_then(|_| VariantToStringAlloc(&value).ok())
+                            .and_then(|text| {
+                                let name = text.to_string().ok();
+                                CoTaskMemFree(Some(text.0.cast()));
+                                name
+                            });
+                        let _ = VariantClear(&mut value);
+                        name
+                    })
+                    .unwrap_or_else(|| format!("摄像头 {}", u16::from(index) + 1));
+                devices.push(CameraDevice { index, id, name });
+            }
+            Ok(devices)
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
 #[tauri::command]
-pub fn gaze_start(
+pub async fn gaze_devices() -> Result<Vec<CameraDevice>, String> {
+    tauri::async_runtime::spawn_blocking(|| camera_devices().map_err(|error| error.to_string()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn gaze_start(
     camera_index: Option<u8>,
     confidence: Option<f32>,
     sample_hz: Option<u8>,
     preview: Option<bool>,
+    camera_id: Option<String>,
+) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        start_camera(camera_index, confidence, sample_hz, preview, camera_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn start_camera(
+    camera_index: Option<u8>,
+    confidence: Option<f32>,
+    sample_hz: Option<u8>,
+    preview: Option<bool>,
+    camera_id: Option<String>,
 ) -> Result<Snapshot, String> {
     let confidence = confidence.unwrap_or(0.50);
     let sample_hz = sample_hz.unwrap_or(6);
@@ -104,8 +202,20 @@ pub fn gaze_start(
     tracker.camera = None;
 
     let mut command = worker_command()?;
+    let index = if let Some(id) = camera_id {
+        let index = camera_devices()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|device| device.id == id)
+            .ok_or("所选摄像头已断开，请刷新设备列表。")?
+            .index;
+        command.arg("--directshow-only");
+        index
+    } else {
+        camera_index.unwrap_or_default()
+    };
     command
-        .arg(camera_index.unwrap_or_default().to_string())
+        .arg(index.to_string())
         .arg("--confidence")
         .arg(confidence.to_string())
         .arg("--sample-hz")

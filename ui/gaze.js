@@ -63,26 +63,28 @@ export function mountGaze(panel, core) {
     '<dl class="gaze-metrics">',
     ...headings.map(([key, title]) => '<div><dt>' + title + '</dt><dd data-gaze="' + key + '">—</dd></div>'),
     '</dl>',
-    '<div class="gaze-controls gaze-settings"><label>摄像头编号 <input name="cameraIndex" type="number" min="0" max="15" step="1" value="0" required></label>',
+    '<div class="gaze-controls gaze-settings"><label>摄像头 <select name="cameraId" required><option value="">等待检测设备</option></select></label>',
     '<label title="双眼检测均达到此阈值才报告睁眼或闭眼">置信度阈值 <input name="confidence" type="number" min="0.25" max="0.95" step="0.01" value="0.50" required></label>',
     '<label title="每秒最多执行的检测次数">采样频率 <input name="sampleHz" type="number" min="2" max="10" step="1" value="6" required> Hz</label>',
-    '<label><input name="preview" type="checkbox"> 显示本机预览</label></div>',
+    '<button type="button" class="outline" data-gaze-refresh>刷新设备</button></div>',
     '<div class="gaze-controls gaze-actions">',
     '<button type="button" data-tech-doc="gaze-start">开启摄像头</button>',
     '<button type="button" class="outline" data-tech-doc="gaze-calibrate" disabled>校准屏幕中心</button>',
     '<button type="button" class="outline" data-tech-doc="gaze-stop" disabled>停止统计</button></div>',
     '<p class="gaze-feedback" role="status"></p>',
-    '<p class="gaze-help">把摄像头放在屏幕附近，开启后校准屏幕中心。画面只在本机处理，预览默认关闭。</p>',
-    '<figure class="gaze-preview" hidden><img alt="摄像头预览，绿色圆圈标出眼睛位置"></figure>',
+    '<p class="gaze-help">进入此页自动预览。选择摄像头后，睁眼注视屏幕中心完成校准。画面只在本机处理。</p>',
+    '<figure class="gaze-preview"><figcaption>本机摄像头预览</figcaption><img hidden alt="摄像头预览，绿色圆圈标出眼睛位置"><p data-gaze-preview-note>等待摄像头画面</p></figure>',
   ].join('');
   panel.append(section);
   const state = section.querySelector('.gaze-state');
   const feedback = section.querySelector('.gaze-feedback');
   const runtime = section.querySelector('.gaze-runtime-state');
   const inputs = [...section.querySelectorAll('.gaze-settings input')];
-  const previewOption = section.querySelector('[name=preview]');
+  const camera = section.querySelector('[name=cameraId]');
+  const refresh = section.querySelector('[data-gaze-refresh]');
+  const previewNote = section.querySelector('[data-gaze-preview-note]');
   const previewImage = section.querySelector('.gaze-preview img');
-  const [test, start, calibrate, stop] = section.querySelectorAll('button');
+  const [test, start, calibrate, stop] = ['test', 'start', 'calibrate', 'stop'].map((name) => section.querySelector('[data-tech-doc=gaze-' + name + ']'));
   const values = Object.fromEntries(headings.map(([key]) => [key, section.querySelector('[data-gaze=' + key + ']')]));
   let summary;
   let pending = false;
@@ -90,6 +92,8 @@ export function mountGaze(panel, core) {
   let timer;
   let installed = core ? null : false;
   let testing = false;
+  let active = false;
+  let listing = false;
   const saved = loadSettings();
   for (const input of inputs.filter((item) => item.type === 'number')) {
     if (typeof saved[input.name] === 'number' && Number.isFinite(saved[input.name])) {
@@ -100,8 +104,7 @@ export function mountGaze(panel, core) {
   }
 
   function settings() {
-    return Object.fromEntries(inputs.filter((input) => input.type === 'number')
-      .map((input) => [input.name, input.valueAsNumber]));
+    return {...Object.fromEntries(inputs.map((input) => [input.name, input.valueAsNumber])), cameraId: camera.value};
   }
 
   function saveSettings() {
@@ -116,8 +119,10 @@ export function mountGaze(panel, core) {
 
   function controls() {
     const running = summary?.running === true;
-    test.disabled = !installed || testing || pending || running;
-    start.disabled = !installed || testing || pending || running;
+    test.disabled = !installed || testing || pending;
+    start.disabled = !installed || testing || pending || running || !camera.value;
+    camera.disabled = listing || pending || !camera.options[0]?.value;
+    refresh.disabled = listing || pending || !core;
     for (const input of inputs) input.disabled = pending || running;
     calibrate.disabled = pending || !running || summary?.calibrating === true;
     stop.disabled = pending || !running;
@@ -134,14 +139,16 @@ export function mountGaze(panel, core) {
     values.gaze.dataset.gazeStatus = running ? result.gazeState : '';
     values.current.textContent = running ? valueText(result.currentMs) : '—';
     values.total.textContent = valueText(result.totalMs);
-    const preview = running && previewOption.checked ? result.previewJpeg : null;
+    const preview = running ? result.previewJpeg : null;
     if (preview) {
       const source = 'data:image/jpeg;base64,' + preview;
       if (previewImage.getAttribute('src') !== source) previewImage.src = source;
     } else {
       previewImage.removeAttribute('src');
     }
-    previewImage.parentElement.hidden = !preview;
+    previewImage.hidden = !preview;
+    previewNote.hidden = !!preview;
+    previewNote.textContent = running ? '正在等待摄像头画面…' : '摄像头预览已暂停';
     const message = result.error ?? (result.calibrating ? '请睁眼注视屏幕中心约 2–3 秒。' : '');
     if (feedback.textContent !== message) feedback.textContent = message;
     controls();
@@ -178,7 +185,7 @@ export function mountGaze(panel, core) {
     const operation = {start: '开启摄像头', stop: '停止统计', calibrate: '校准屏幕中心'}[action];
     state.textContent = operation + '…';
     try {
-      const args = action === 'start' ? {...settings(), preview: previewOption.checked} : undefined;
+      const args = action === 'start' ? {...settings(), preview: true} : undefined;
       const result = await core.invoke('gaze_' + action, args);
       render(result);
     } catch (error) {
@@ -187,8 +194,44 @@ export function mountGaze(panel, core) {
     } finally {
       pending = false;
       controls();
+      if (action === 'start' && !active && summary?.running && !summary.calibrated) {
+        void command('stop');
+        return;
+      }
       if (summary?.running) timer = setTimeout(() => void poll(requestGeneration), 700);
     }
+  }
+
+  async function loadDevices() {
+    if (!core || listing || pending) return;
+    listing = true;
+    controls();
+    try {
+      const devices = await core.invoke('gaze_devices');
+      const previous = camera.value || saved.cameraId;
+      camera.replaceChildren(...devices.map((device) => new Option(device.name, device.id)));
+      if (devices.length) {
+        const preferred = devices.find((device) => device.id === previous)
+          ?? devices.find((device) => !/droidcam|virtual|obs|虚拟/i.test(device.name))
+          ?? devices[0];
+        camera.value = preferred.id;
+        if (summary?.running && previous && previous !== camera.value) await command('stop');
+      } else {
+        camera.append(new Option('未检测到摄像头', ''));
+        if (summary?.running) await command('stop');
+      }
+    } catch (error) {
+      feedback.textContent = String(error);
+    } finally {
+      listing = false;
+      controls();
+    }
+  }
+
+  async function activate() {
+    active = true;
+    await loadDevices();
+    if (active && installed && camera.value && !summary?.running) await command('start');
   }
 
   async function checkRuntime() {
@@ -208,6 +251,7 @@ export function mountGaze(panel, core) {
       runtime.title = String(error);
     } finally {
       controls();
+      if (active && installed && camera.value && !summary?.running) void command('start');
     }
   }
 
@@ -229,6 +273,12 @@ export function mountGaze(panel, core) {
   }
 
   for (const input of inputs) input.addEventListener('change', saveSettings);
+  camera.addEventListener('change', async () => {
+    saveSettings();
+    if (summary?.running) await command('stop');
+    if (active && installed) void command('start');
+  });
+  refresh.addEventListener('click', activate);
   test.addEventListener('click', () => void testRuntime());
   start.addEventListener('click', () => void command('start'));
   calibrate.addEventListener('click', () => void command('calibrate'));
@@ -236,4 +286,11 @@ export function mountGaze(panel, core) {
   controls();
   void checkRuntime();
   if (core) void poll(generation);
+  return (visible) => {
+    if (visible && !active) void activate();
+    if (!visible) {
+      active = false;
+      if (summary?.running && !summary.calibrated && !pending) void command('stop');
+    }
+  };
 }

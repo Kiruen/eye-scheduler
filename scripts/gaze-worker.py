@@ -180,7 +180,7 @@ def encode_preview(frame, points):
     return None
 
 
-def main(camera_index, confidence, sample_hz, preview):
+def main(camera_index, confidence, sample_hz, preview, directshow_only):
     commands = SimpleQueue()
 
     def read_commands():
@@ -193,7 +193,7 @@ def main(camera_index, confidence, sample_hz, preview):
     detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"), confidence)
     state = GazeSession()
     camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
-    if not camera.isOpened():
+    if not camera.isOpened() and not directshow_only:
         camera.release()
         camera = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
     try:
@@ -246,13 +246,14 @@ if __name__ == "__main__":
     parser.add_argument("--confidence", type=float, default=0.50)
     parser.add_argument("--sample-hz", type=int, choices=range(2, 11), default=6)
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--directshow-only", action="store_true")
     parser.add_argument("--test", action="store_true")
     try:
         args = parser.parse_args()
         if args.test:
             synthetic_test()
         elif 0.25 <= args.confidence <= 0.95:
-            main(args.camera_index, args.confidence, args.sample_hz, args.preview)
+            main(args.camera_index, args.confidence, args.sample_hz, args.preview, args.directshow_only)
         else:
             raise ValueError("置信度阈值必须为 0.25–0.95。")
     except Exception as error:

@@ -87,7 +87,7 @@ $('#navigation').append(moduleNav);
 const jevShortcut = document.createElement('section');
 $('#events-panel').insertBefore(jevShortcut, $('#event-list'));
 mountInterfaceDocs(app);
-mountGaze($('#yolo-panel'), core);
+const showGaze = mountGaze($('#yolo-panel'), core);
 mountJev(core, $('#jev-panel'), jevShortcut);
 $('#replay').dataset.techDoc = 'replay';
 $('#voice-preview').dataset.techDoc = 'synthesize';
@@ -327,6 +327,7 @@ showEventTypeCount();
 $('#event-speech').checked = localStorage.getItem('event-speech') === 'true';
 $('#event-speech').onchange = () => localStorage.setItem('event-speech', String($('#event-speech').checked));
 function showPage(page) {
+  showGaze(page === 'yolo');
   cancelProbe();
   activePage = page;
   $('#global-delay').hidden = !['api','vision','llm','ocr'].includes(page);

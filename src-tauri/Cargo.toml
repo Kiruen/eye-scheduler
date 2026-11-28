@@ -16,6 +16,7 @@ png = "0.18"
 sha2 = "0.10"
 windows-core = "0.61"
 windows = { version = "0.61", features = [
+    "Win32_Media_DirectShow",
     "Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Storage_Xps",
     "Win32_System_LibraryLoader", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture", "Foundation", "Graphics_Capture",

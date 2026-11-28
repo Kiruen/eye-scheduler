@@ -396,7 +396,7 @@ fn main() {
             local_model::local_model_status, local_model::capture_model_screen,
             jev::jev_status, jev::jev_preview, jev::jev_advise,
             gaze::gaze_start, gaze::gaze_stop, gaze::gaze_snapshot, gaze::gaze_calibrate,
-            gaze::gaze_check, gaze::gaze_test, ocr_run, ocr_status,
+            gaze::gaze_check, gaze::gaze_test, gaze::gaze_devices, ocr_run, ocr_status,
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
