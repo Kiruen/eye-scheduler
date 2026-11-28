@@ -41,4 +41,14 @@ if (!$tags) {
 if (!$tags) { throw '本机 Ollama 启动失败。' }
 if ('qwen3.5:2b' -notin $tags.models.name) { throw '本机 Ollama 缺少 qwen3.5:2b。' }
 
-Start-Process -FilePath $app -WorkingDirectory $root
+$launch = @{
+    FilePath = $app
+    WorkingDirectory = $root
+    PassThru = $true
+    RedirectStandardOutput = (Join-Path $root 'eyescheduler-out.log')
+    RedirectStandardError = (Join-Path $root 'eyescheduler-error.log')
+}
+$process = Start-Process @launch
+if ($process.WaitForExit(4000)) {
+    throw "EyeScheduler exited with code $($process.ExitCode). See eyescheduler-error.log."
+}
