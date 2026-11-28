@@ -4,7 +4,7 @@ use std::{
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -59,6 +59,7 @@ struct Camera {
     child: Child,
     input: ChildStdin,
     report: Arc<Mutex<Report>>,
+    replies: mpsc::Receiver<serde_json::Value>,
 }
 
 impl Drop for Camera {
@@ -189,19 +190,12 @@ fn start_camera(
         return Err("请输入 0.25–0.95 的置信度阈值和 2–10 Hz 的采样频率。".into());
     }
     let mut tracker = TRACKER.lock().map_err(|error| error.to_string())?;
-    if let Some(camera) = &mut tracker.camera {
-        if camera
-            .child
-            .try_wait()
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
+    if let Some(camera) = tracker.camera.as_ref() {
+        if read_snapshot(camera).running {
             return Ok(read_snapshot(camera));
         }
     }
-    tracker.camera = None;
-
-    let mut command = worker_command()?;
+    let directshow_only = camera_id.is_some();
     let index = if let Some(id) = camera_id {
         let index = camera_devices()
             .map_err(|error| error.to_string())?
@@ -209,20 +203,51 @@ fn start_camera(
             .find(|device| device.id == id)
             .ok_or("所选摄像头已断开，请刷新设备列表。")?
             .index;
-        command.arg("--directshow-only");
         index
     } else {
         camera_index.unwrap_or_default()
     };
-    command
-        .arg(index.to_string())
-        .arg("--confidence")
-        .arg(confidence.to_string())
-        .arg("--sample-hz")
-        .arg(sample_hz.to_string());
-    if preview.unwrap_or(false) {
-        command.arg("--preview");
+    let camera = ensure_worker(&mut tracker)?;
+    let snapshot = Snapshot {
+        running: true,
+        ..Snapshot::default()
+    };
+    {
+        let mut report = camera.report.lock().map_err(|e| e.to_string())?;
+        report.snapshot = snapshot.clone();
+        report.updated = Instant::now();
     }
+    let request = serde_json::json!({
+        "camera_index":index,"confidence":confidence,"sample_hz":sample_hz,
+        "preview":preview.unwrap_or(false),"directshow_only":directshow_only
+    });
+    if let Err(error) = writeln!(camera.input, "{request}") {
+        tracker.camera = None;
+        return Err(error.to_string());
+    }
+    tracker.stopped = None;
+    Ok(snapshot)
+}
+
+fn ensure_worker(tracker: &mut Tracker) -> Result<&mut Camera, String> {
+    if let Some(camera) = tracker.camera.as_mut() {
+        if camera
+            .child
+            .try_wait()
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            tracker.camera = None;
+        }
+    }
+    if tracker.camera.is_none() {
+        tracker.camera = Some(spawn_worker()?);
+    }
+    Ok(tracker.camera.as_mut().expect("active gaze worker"))
+}
+
+fn spawn_worker() -> Result<Camera, String> {
+    let mut command = worker_command()?;
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -231,20 +256,21 @@ fn start_camera(
         .map_err(|error| format!("视线进程启动失败：{error}"))?;
     let input = child.stdin.take().expect("piped camera input");
     let output = child.stdout.take().expect("piped camera output");
-    let snapshot = Snapshot {
-        running: true,
-        ..Snapshot::default()
-    };
     let report = Arc::new(Mutex::new(Report {
-        snapshot: snapshot.clone(),
+        snapshot: Snapshot::default(),
         updated: Instant::now(),
     }));
+    let (sender, replies) = mpsc::channel();
     let reader_report = Arc::clone(&report);
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
+            if value.get("anchors").is_some() || value["stopped"] == true {
+                let _ = sender.send(value);
+                continue;
+            }
             let Ok(mut report) = reader_report.lock() else {
                 return;
             };
@@ -252,7 +278,8 @@ fn start_camera(
                 report.snapshot.running = false;
                 report.snapshot.error = Some(error.into());
                 report.snapshot.clear_observation();
-                return;
+                let _ = sender.send(value);
+                continue;
             }
             if let Ok(mut snapshot) = serde_json::from_value::<Snapshot>(value) {
                 snapshot.running = true;
@@ -270,13 +297,12 @@ fn start_camera(
             report.snapshot.error = Some("视线进程已退出。".into());
         }
     });
-    tracker.camera = Some(Camera {
+    Ok(Camera {
         child,
         input,
         report,
-    });
-    tracker.stopped = None;
-    Ok(snapshot)
+        replies,
+    })
 }
 
 fn pack_path() -> Result<PathBuf, String> {
@@ -319,38 +345,26 @@ fn worker_command() -> Result<Command, String> {
 #[tauri::command]
 pub async fn gaze_test() -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let mut worker = worker_command()?
-            .arg("--test")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        let started = Instant::now();
-        while worker
-            .try_wait()
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
-            if started.elapsed() > Duration::from_secs(90) {
-                let _ = worker.kill();
-                let _ = worker.wait();
-                return Err("YOLO 本机测试超时。".into());
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        let mut tracker = TRACKER.lock().map_err(|e| e.to_string())?;
+        let camera = ensure_worker(&mut tracker)?;
+        if read_snapshot(camera).running {
+            return Err("请先停止摄像头再运行模型自检。".into());
         }
-        let output = worker
-            .wait_with_output()
-            .map_err(|error| error.to_string())?;
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_| "视线运行包无法加载，请重新安装 gaze-pack。")?;
-        if !output.status.success() || result["eyeState"] != "unknown" {
-            return Err(result["fatal"]
+        while camera.replies.try_recv().is_ok() {}
+        let result = writeln!(camera.input, "test")
+            .ok()
+            .and_then(|_| camera.replies.recv_timeout(Duration::from_secs(90)).ok());
+        match result {
+            Some(result) if result["eyeState"] == "unknown" => Ok(result),
+            Some(result) => Err(result["fatal"]
                 .as_str()
                 .unwrap_or("YOLO 本机测试失败。")
-                .into());
+                .into()),
+            None => {
+                tracker.camera = None;
+                Err("YOLO 本机测试超时或工作进程已退出。".into())
+            }
         }
-        Ok(result)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -382,9 +396,23 @@ pub fn gaze_calibrate() -> Result<Snapshot, String> {
 #[tauri::command]
 pub fn gaze_stop() -> Result<Snapshot, String> {
     let mut tracker = TRACKER.lock().map_err(|error| error.to_string())?;
-    if let Some(camera) = tracker.camera.take() {
-        let mut snapshot = read_snapshot(&camera);
-        drop(camera);
+    if let Some(camera) = tracker.camera.as_mut() {
+        let mut snapshot = read_snapshot(camera);
+        if !snapshot.running {
+            return Ok(snapshot);
+        }
+        while camera.replies.try_recv().is_ok() {}
+        let stopped = writeln!(camera.input, "stop").is_ok()
+            && camera.replies.recv_timeout(Duration::from_secs(8)).is_ok();
+        if stopped {
+            if let Ok(mut report) = camera.report.lock() {
+                report.snapshot.running = false;
+                report.snapshot.calibrating = false;
+                report.snapshot.clear_observation();
+            }
+        } else {
+            tracker.camera = None;
+        }
         snapshot.running = false;
         snapshot.calibrating = false;
         snapshot.error = None;
@@ -392,6 +420,12 @@ pub fn gaze_stop() -> Result<Snapshot, String> {
         tracker.stopped = Some(snapshot);
     }
     Ok(tracker.stopped.clone().unwrap_or_default())
+}
+
+pub fn shutdown() {
+    if let Ok(mut tracker) = TRACKER.lock() {
+        tracker.camera = None;
+    }
 }
 
 fn read_snapshot(camera: &Camera) -> Snapshot {

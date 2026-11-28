@@ -119,7 +119,7 @@ export function mountGaze(panel, core) {
 
   function controls() {
     const running = summary?.running === true;
-    test.disabled = !installed || testing || pending;
+    test.disabled = !installed || testing || pending || running;
     start.disabled = !installed || testing || pending || running || !camera.value;
     camera.disabled = listing || pending || !camera.options[0]?.value;
     refresh.disabled = listing || pending || !core;

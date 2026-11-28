@@ -41,20 +41,24 @@ def load_image(raw):
     return cv2.cvtColor(np.asarray(sample), cv2.COLOR_RGB2BGR)
 
 
+
+_engine = None
+
 def recognize(image, confidence, rotate):
+    global _engine
     model_dir = models_available(rotate)
     start = perf_counter()
-    engine = RapidOCR(params={
-        "Global.use_cls": rotate,
-        "Global.text_score": confidence,
-        "EngineConfig.onnxruntime.intra_op_num_threads": 4,
-        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-        "Det.model_path": str(model_dir / MODEL_FILES[0]),
-        "Rec.model_path": str(model_dir / MODEL_FILES[1]),
-        "Cls.model_path": str(model_dir / MODEL_FILES[2]),
-    })
+    cold = _engine is None
+    if cold:
+        _engine = RapidOCR(params={
+            "EngineConfig.onnxruntime.intra_op_num_threads": 4,
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+            "Det.model_path": str(model_dir / MODEL_FILES[0]),
+            "Rec.model_path": str(model_dir / MODEL_FILES[1]),
+            "Cls.model_path": str(model_dir / MODEL_FILES[2]),
+        })
     loaded = perf_counter()
-    result = engine(image)
+    result = _engine(image, text_score=confidence, use_cls=rotate)
     finished = perf_counter()
     boxes = result.boxes if result.boxes is not None else ()
     texts = result.txts if result.txts is not None else ()
@@ -77,7 +81,8 @@ def recognize(image, confidence, rotate):
         "previewPng": base64.b64encode(preview).decode("ascii"),
         "imageWidth": width,
         "imageHeight": height,
-        "loadMs": round((loaded - start) * 1000, 1),
+        "loadMs": round((loaded - start) * 1000, 1) if cold else 0,
+        "workerPid": os.getpid(),
         "inferenceMs": round((finished - loaded) * 1000, 1),
         "models": MODEL_SUMMARY,
     }
@@ -85,6 +90,7 @@ def recognize(image, confidence, rotate):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--serve", action="store_true")
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--install-models", action="store_true")
     parser.add_argument("--confidence", type=float, default=0.55)
@@ -97,20 +103,38 @@ def main():
             RapidOCR(params={"Global.use_cls": True})
             models_available(True)
         return {"ready": True}
+    if args.serve:
+        for line in sys.stdin.buffer:
+            try:
+                request = json.loads(line)
+                result = status() if request.get("status") else recognize(
+                    load_image(base64.b64decode(request["image"])), request["confidence"], request["rotate"]
+                )
+                reply = {"result": result}
+            except Exception as error:
+                reply = {"error": str(error)}
+            print(json.dumps(reply, ensure_ascii=True), flush=True)
+        return None
     if args.status:
-        models_available(False)
-        try:
-            models_available(True)
-            rotation_ready = True
-        except RuntimeError:
-            rotation_ready = False
-        return {"ready": True, "models": MODEL_SUMMARY, "rotationReady": rotation_ready}
+        return status()
     return recognize(load_image(sys.stdin.buffer.read()), args.confidence, args.rotate == "yes")
+
+
+def status():
+    models_available(False)
+    try:
+        models_available(True)
+        rotation_ready = True
+    except RuntimeError:
+        rotation_ready = False
+    return {"ready": True, "models": MODEL_SUMMARY, "rotationReady": rotation_ready}
 
 
 if __name__ == "__main__":
     try:
-        sys.stdout.write(json.dumps(main(), ensure_ascii=True))
+        result = main()
+        if result is not None:
+            sys.stdout.write(json.dumps(result, ensure_ascii=True))
     except (RuntimeError, ValueError, OSError) as error:
         sys.stderr.buffer.write(str(error).encode("utf-8"))
         sys.exit(1)

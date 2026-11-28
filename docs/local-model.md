@@ -43,4 +43,4 @@ const { summary, advice, reason } = await invoke('analyze_screen', {
 
 使用 Ollama 0.40.19 和 Q8_0 权重进行单次测试。默认直接模式保留了「12 项测试通过，请查看报告」的完整信息，用时约 7.3 秒。纯黑图返回「证据不足」，用时约 11.6 秒。显示「正在处理 3 / 8 项」的构建画面在 960 px 和 1280 px 下都判为「可能正在等待」，分别用时约 26.4 和 37.3 秒。启用推理时，纯黑图仍返回「证据不足」，用时约 35.0 秒。构建画面用了约 68.5 秒，并被误判为「建议继续关注」。同一条 OCR 文本的推理请求用完 384 token 预算。这组样例支持将直接模式和 960 px 设为默认。
 
-Rust 通过 `http://127.0.0.1:11434/api/chat` 向本机 Ollama 发起请求。图片在内存中编码为 PNG，摘要和建议由 JSON Schema 约束并通过 Rust 类型校验。应用在后台线程中等待推理，每次只处理一项请求，模型在请求结束后维持载入五分钟。 [Ollama 聊天接口](https://docs.ollama.com/api/chat) · [结构化输出](https://docs.ollama.com/capabilities/structured-outputs)
+Rust 通过 `http://127.0.0.1:11434/api/chat` 向本机 Ollama 发起请求。图片在内存中编码为 PNG，摘要和建议由 JSON Schema 约束并通过 Rust 类型校验。应用在后台线程中等待推理，每次只处理一项请求，模型首次推理后由 Ollama 保持载入。 [Ollama 聊天接口](https://docs.ollama.com/api/chat) · [结构化输出](https://docs.ollama.com/capabilities/structured-outputs)

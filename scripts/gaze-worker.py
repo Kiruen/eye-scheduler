@@ -151,15 +151,14 @@ def send(data):
     print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
-def synthetic_test():
+def synthetic_test(detector, mesh):
     started = time.monotonic()
-    detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"))
+    mesh.reset()
     blank = np.zeros((1, 3, detector.SIZE, detector.SIZE), dtype=np.float32)
     output = detector.infer(blank)
     if output.shape != (1, 6, 5376) or not np.isfinite(output).all():
         raise ValueError("YOLO 测试输出的形状或数值不符合预期。")
-    with mp.solutions.face_mesh.FaceMesh(static_image_mode=True, refine_landmarks=True) as mesh:
-        result = mesh.process(np.zeros((240, 320, 3), np.uint8))
+    result = mesh.process(np.zeros((240, 320, 3), np.uint8))
     if result.multi_face_landmarks or float(output[0, 4:].max()) >= 0.50:
         raise ValueError("空白帧检测到眼睛或人脸。")
     send({"elapsedMs": round((time.monotonic() - started) * 1000),
@@ -180,17 +179,9 @@ def encode_preview(frame, points):
     return None
 
 
-def main(camera_index, confidence, sample_hz, preview, directshow_only):
-    commands = SimpleQueue()
-
-    def read_commands():
-        for line in sys.stdin:
-            commands.put(line.strip())
-        commands.put("stop")
-
-    Thread(target=read_commands, daemon=True).start()
-    cv2.setNumThreads(1)
-    detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"), confidence)
+def capture(commands, detector, mesh, camera_index, confidence, sample_hz, preview, directshow_only):
+    mesh.reset()
+    detector.confidence = confidence
     state = GazeSession()
     camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
     if not camera.isOpened() and not directshow_only:
@@ -203,59 +194,86 @@ def main(camera_index, confidence, sample_hz, preview, directshow_only):
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         calibration_error = None
         last_preview = -float("inf")
-        with mp.solutions.face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True) as mesh:
-            while True:
-                try:
-                    command = commands.get_nowait()
-                except Empty:
-                    command = None
-                if command == "stop":
-                    break
-                if command == "calibrate":
-                    state.calibrate(time.monotonic())
-                    calibration_error = None
+        while True:
+            try:
+                command = commands.get_nowait()
+            except Empty:
+                command = None
+            if command == "stop":
+                break
+            if command == "calibrate":
+                state.calibrate(time.monotonic())
+                calibration_error = None
 
-                begin = time.monotonic()
-                ok, frame = camera.read()
-                if not ok:
-                    raise RuntimeError("摄像头未返回图像。")
-                result = mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                eye, confidence, features = "unknown", None, None
-                points = None
-                if result.multi_face_landmarks:
-                    points = np.asarray([(p.x, p.y) for p in result.multi_face_landmarks[0].landmark])
-                    eye, confidence = detector.observe(frame, points)
-                    if eye == "open":
-                        # Scale the axes consistently for non-square camera frames.
-                        features = gaze_features(points * [frame.shape[1] / frame.shape[0], 1])
-                snapshot, error = state.update(eye, features, confidence, time.monotonic())
-                if error:
-                    calibration_error = error
-                if preview and begin - last_preview >= 0.45:
-                    snapshot["previewJpeg"] = encode_preview(frame, points)
-                    last_preview = begin
-                send(dict(snapshot, error=calibration_error))
-                time.sleep(max(0.0, 1 / sample_hz - (time.monotonic() - begin)))
+            begin = time.monotonic()
+            ok, frame = camera.read()
+            if not ok:
+                raise RuntimeError("摄像头未返回图像。")
+            result = mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            eye, confidence, features = "unknown", None, None
+            points = None
+            if result.multi_face_landmarks:
+                points = np.asarray([(p.x, p.y) for p in result.multi_face_landmarks[0].landmark])
+                eye, confidence = detector.observe(frame, points)
+                if eye == "open":
+                    # Scale the axes consistently for non-square camera frames.
+                    features = gaze_features(points * [frame.shape[1] / frame.shape[0], 1])
+            snapshot, error = state.update(eye, features, confidence, time.monotonic())
+            if error:
+                calibration_error = error
+            if preview and begin - last_preview >= 0.45:
+                snapshot["previewJpeg"] = encode_preview(frame, points)
+                last_preview = begin
+            send(dict(snapshot, error=calibration_error))
+            time.sleep(max(0.0, 1 / sample_hz - (time.monotonic() - begin)))
     finally:
         camera.release()
 
 
+def serve(initial=None):
+    commands = SimpleQueue()
+
+    def read_commands():
+        for line in sys.stdin:
+            commands.put(line.strip())
+        commands.put("stop")
+        commands.put("quit")
+
+    if initial is not None:
+        commands.put(json.dumps(initial))
+    Thread(target=read_commands, daemon=True).start()
+    cv2.setNumThreads(1)
+    detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"))
+    with mp.solutions.face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True) as mesh:
+        while True:
+            command = commands.get()
+            if command == "quit":
+                return
+            try:
+                if command == "test":
+                    synthetic_test(detector, mesh)
+                elif command.startswith("{"):
+                    capture(commands, detector, mesh, **json.loads(command))
+                    send({"stopped": True})
+            except Exception as error:
+                send({"fatal": str(error)})
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("camera_index", type=int, nargs="?", default=0)
-    parser.add_argument("--confidence", type=float, default=0.50)
-    parser.add_argument("--sample-hz", type=int, choices=range(2, 11), default=6)
-    parser.add_argument("--preview", action="store_true")
-    parser.add_argument("--directshow-only", action="store_true")
-    parser.add_argument("--test", action="store_true")
     try:
-        args = parser.parse_args()
-        if args.test:
-            synthetic_test()
-        elif 0.25 <= args.confidence <= 0.95:
-            main(args.camera_index, args.confidence, args.sample_hz, args.preview, args.directshow_only)
+        if "--test" in sys.argv:
+            with mp.solutions.face_mesh.FaceMesh(refine_landmarks=True) as mesh:
+                synthetic_test(EyeDetector(Path(__file__).with_name("eye-state.onnx")), mesh)
+        elif len(sys.argv) > 1:
+            parser = argparse.ArgumentParser()
+            parser.add_argument("camera_index", type=int)
+            parser.add_argument("--confidence", type=float, default=0.50)
+            parser.add_argument("--sample-hz", type=int, default=6)
+            parser.add_argument("--preview", action="store_true")
+            parser.add_argument("--directshow-only", action="store_true")
+            serve(vars(parser.parse_args()))
         else:
-            raise ValueError("置信度阈值必须为 0.25–0.95。")
+            serve()
     except Exception as error:
         send({"fatal": str(error)})
         sys.exit(1)

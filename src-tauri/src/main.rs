@@ -400,7 +400,8 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                let _ = gaze::gaze_stop();
+                gaze::shutdown();
+                hotspot::shutdown();
                 window.app_handle().exit(0);
             }
         })

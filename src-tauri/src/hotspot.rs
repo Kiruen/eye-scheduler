@@ -3,10 +3,11 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    io::{Cursor, Write},
+    io::{BufRead, BufReader, Cursor, Write},
     os::windows::process::CommandExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{mpsc, Mutex},
     time::Duration,
 };
 
@@ -156,54 +157,90 @@ fn runtime() -> Result<PathBuf, String> {
 }
 
 pub fn status() -> Result<Value, String> {
-    let result = runtime().and_then(|path| execute(&path, &["--status"], &[]));
-    Ok(result.unwrap_or_else(|error| json!({"ready":false, "error":error})))
+    Ok(request(json!({"status":true}))
+        .unwrap_or_else(|error| json!({"ready":false, "error":error})))
 }
 
 fn recognize(image: &[u8], settings: &Settings) -> Result<Value, String> {
-    let threshold = settings.confidence.to_string();
-    let rotation = if settings.detect_rotation {
-        "yes"
-    } else {
-        "no"
-    };
-    execute(
-        &runtime()?,
-        &["--confidence", &threshold, "--rotate", rotation],
-        image,
-    )
+    request(json!({
+        "confidence": settings.confidence,
+        "rotate": settings.detect_rotation,
+        "image": STANDARD.encode(image),
+    }))
 }
 
-fn execute(path: &PathBuf, args: &[&str], image: &[u8]) -> Result<Value, String> {
-    let mut child = Command::new(path.join("python.exe"))
-        .arg(path.join("recognize.py"))
-        .args(args)
-        .current_dir(path)
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| err.to_string())?;
-    let write = child
-        .stdin
-        .take()
-        .ok_or("无法连接 OCR 输入")?
-        .write_all(image);
-    if let Err(err) = write {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(err.to_string());
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
+struct Worker {
+    child: Child,
+    input: ChildStdin,
+    output: mpsc::Receiver<String>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
-    let output = child.wait_with_output().map_err(|err| err.to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "OCR 执行失败：{}",
-            String::from_utf8_lossy(&output.stderr)
-                .chars()
-                .take(400)
-                .collect::<String>()
-        ));
+}
+
+impl Worker {
+    fn start() -> Result<Self, String> {
+        let path = runtime()?;
+        let mut child = Command::new(path.join("python.exe"))
+            .arg(path.join("recognize.py"))
+            .arg("--serve")
+            .current_dir(path)
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let input = child.stdin.take().expect("piped OCR stdin");
+        let stdout = child.stdout.take().expect("piped OCR stdout");
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            input,
+            output,
+        })
     }
-    serde_json::from_slice::<Value>(&output.stdout).map_err(|err| err.to_string())
+}
+
+pub fn shutdown() {
+    if let Ok(mut worker) = WORKER.try_lock() {
+        *worker = None;
+    }
+}
+
+fn request(body: Value) -> Result<Value, String> {
+    let mut slot = WORKER.lock().map_err(|e| e.to_string())?;
+    for _ in 0..2 {
+        if slot.is_none() {
+            *slot = Some(Worker::start()?);
+        }
+        let worker = slot.as_mut().expect("active OCR worker");
+        let reply = writeln!(worker.input, "{body}")
+            .ok()
+            .and_then(|_| worker.output.recv_timeout(Duration::from_secs(45)).ok())
+            .and_then(|line| serde_json::from_str::<Value>(&line).ok());
+        if let Some(mut reply) = reply {
+            if let Some(error) = reply["error"].as_str() {
+                return Err(error.to_owned());
+            }
+            if let Some(result) = reply.get_mut("result") {
+                return Ok(result.take());
+            }
+        }
+        *slot = None;
+    }
+    Err("OCR 工作进程未返回有效响应。".into())
 }

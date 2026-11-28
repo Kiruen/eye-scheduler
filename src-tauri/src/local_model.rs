@@ -166,7 +166,7 @@ fn request(
             "format": schema,
             "stream": false,
             "think": settings.think,
-            "keep_alive": "5m",
+            "keep_alive": -1,
             "options": options
         }))
         .send()
