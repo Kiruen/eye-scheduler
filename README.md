@@ -71,3 +71,7 @@ Copy-Item src-tauri/target/release/eye-scheduler.exe dist/eye-scheduler.exe
 启动 EyeScheduler 前在进程环境中设置 `TYPESAFE_API_KEY`，进入「系统事件」并点击「获取建议」。该操作向 TypeSafe 发送调度模式、阶段、阶段持续时间、输入空闲时长和最近两秒的事件类型计数。界面显示 Jev 选项、置信度和往返耗时。低于 80% 的建议标为需要复核。调度、唤醒和音频提示由本地状态机独立执行。
 
 [TypeSafe System One API](https://api.typesafe.ai/docs)
+
+## 168 主机运行
+
+在 168 的交互式 Windows 桌面中，从 `C:\Projects\Capable\eye-scheduler\dist` 运行 `start-local.ps1`。脚本复用已运行并加载 Qwen3.5 2B 的本机 Ollama，或启动发布目录中的便携运行时，再打开 EyeScheduler。
