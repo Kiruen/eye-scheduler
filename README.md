@@ -41,3 +41,19 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom
 ~~~
 
 [Windows 第 2–5 节接口与事件接入台账](docs/windows-api-tracker.md)
+
+## 本地语音与快速模型
+
+左侧「语音设置」可选择普通话角色，调整语速、音量和逐状态播报。系统事件页也能逐类开启播报。Kokoro 82M INT8 在本地 CPU 运行，角色主要靠音色、语速和文案表情区分。语音模型没有显式情绪参数。右侧接口和视觉面板共用可取消倒计时，默认 3 秒。
+
+带模型的 Windows x64 发布目录应同时包含 eye-scheduler.exe 和 voice-pack。构建机准备模型时需要 Python 3.11 和网络，生成后的发布目录供本机离线使用。
+
+~~~powershell
+./scripts/build-voice-pack.ps1
+npm.cmd run build
+Copy-Item src-tauri/target/release/eye-scheduler.exe dist/eye-scheduler.exe
+~~~
+
+「画面与模型」包含无桌面依赖的 OCR 样例，以及实际主屏热点试验。PP-OCRv6 small 检测和识别模型只分析热点裁剪区域；合成与 OCR 均在后台按需启动，不进入快速唤醒通路。LightGBM 和 MobileNetV3 的桌面状态分类仍需要采集并标注工作样本，选型保留在技术文档中。
+
+[Kokoro 模型说明](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html) · [RapidOCR](https://github.com/RapidAI/RapidOCR)

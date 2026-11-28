@@ -152,7 +152,9 @@ fn status(flags: [bool; 6], error: Option<String>) -> Value {
 }
 
 unsafe fn run(tx: &Sender<Signal>, controls: Receiver<bool>) -> windows::core::Result<()> {
-    let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+    let automation: IUIAutomation =
+        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+            .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))?;
     let root = automation.GetRootElement()?;
     let cache = automation.CreateCacheRequest()?;
     cache.AddProperty(UIA_NamePropertyId)?;
@@ -177,19 +179,16 @@ unsafe fn run(tx: &Sender<Signal>, controls: Receiver<bool>) -> windows::core::R
             last: Mutex::new([None; 6]),
         }
         .into();
-        let flags = [
-            automation
-                .AddAutomationEventHandler(
-                    UIA_Window_WindowOpenedEventId,
-                    &root,
-                    TreeScope_Subtree,
-                    &cache,
-                    &h,
-                )
-                .is_ok(),
+        let registrations = [
+            automation.AddAutomationEventHandler(
+                UIA_Window_WindowOpenedEventId,
+                &root,
+                TreeScope_Subtree,
+                &cache,
+                &h,
+            ),
             h.cast::<IUIAutomationFocusChangedEventHandler>()
-                .and_then(|handler| automation.AddFocusChangedEventHandler(&cache, &handler))
-                .is_ok(),
+                .and_then(|handler| automation.AddFocusChangedEventHandler(&cache, &handler)),
             h.cast::<IUIAutomationPropertyChangedEventHandler>()
                 .and_then(|handler| {
                     automation.AddPropertyChangedEventHandlerNativeArray(
@@ -199,8 +198,7 @@ unsafe fn run(tx: &Sender<Signal>, controls: Receiver<bool>) -> windows::core::R
                         &handler,
                         &[UIA_NamePropertyId, UIA_IsEnabledPropertyId],
                     )
-                })
-                .is_ok(),
+                }),
             h.cast::<IUIAutomationStructureChangedEventHandler>()
                 .and_then(|handler| {
                     automation.AddStructureChangedEventHandler(
@@ -209,40 +207,52 @@ unsafe fn run(tx: &Sender<Signal>, controls: Receiver<bool>) -> windows::core::R
                         &cache,
                         &handler,
                     )
-                })
-                .is_ok(),
-            automation
-                .cast::<IUIAutomation3>()
-                .and_then(|api| {
-                    h.cast::<IUIAutomationTextEditTextChangedEventHandler>()
-                        .and_then(|handler| {
-                            api.AddTextEditTextChangedEventHandler(
+                }),
+            automation.cast::<IUIAutomation3>().and_then(|api| {
+                h.cast::<IUIAutomationTextEditTextChangedEventHandler>()
+                    .and_then(|handler| {
+                        let mut outcome = Ok(());
+                        for change in [
+                            TextEditChangeType_AutoCorrect,
+                            TextEditChangeType_Composition,
+                            TextEditChangeType_CompositionFinalized,
+                            TextEditChangeType_AutoComplete,
+                        ] {
+                            if let Err(error) = api.AddTextEditTextChangedEventHandler(
                                 &root,
                                 TreeScope_Subtree,
-                                TextEditChangeType_AutoCorrect,
+                                change,
                                 &cache,
                                 &handler,
-                            )
-                        })
-                })
-                .is_ok(),
-            automation
-                .cast::<IUIAutomation4>()
-                .and_then(|api| {
-                    h.cast::<IUIAutomationChangesEventHandler>()
-                        .and_then(|handler| {
-                            api.AddChangesEventHandler(
-                                &root,
-                                TreeScope_Subtree,
-                                &[90000],
-                                &cache,
-                                &handler,
-                            )
-                        })
-                })
-                .is_ok(),
+                            ) {
+                                outcome = Err(error);
+                            }
+                        }
+                        outcome
+                    })
+            }),
+            automation.cast::<IUIAutomation4>().and_then(|api| {
+                h.cast::<IUIAutomationChangesEventHandler>()
+                    .and_then(|handler| {
+                        api.AddChangesEventHandler(
+                            &root,
+                            TreeScope_Subtree,
+                            &[UIA_SummaryChangeId.0],
+                            &cache,
+                            &handler,
+                        )
+                    })
+            }),
         ];
-        let _ = tx.send(Signal::UiaHooks(status(flags, None)));
+        let entries = KINDS
+            .iter()
+            .zip(registrations)
+            .map(|(&(event, description), result)| {
+                json!({"event":event,"description":description,"registered":result.is_ok(),
+                "error":result.err().map(|error| error.to_string())})
+            })
+            .collect::<Vec<_>>();
+        let _ = tx.send(Signal::UiaHooks(json!(entries)));
     }
     automation.RemoveAllEventHandlers()
 }

@@ -65,12 +65,15 @@ pub fn fixture() -> Result<Value, String> {
 
 fn attach_text(result: &mut Value, pgm: &[u8]) {
     match recognize(pgm) {
-        Ok(text) => result["text"] = text.into(),
+        Ok(ocr) => {
+            result["text"] = ocr["text"].clone();
+            result["ocr"] = ocr;
+        }
         Err(error) => result["note"] = error.into(),
     }
 }
 
-fn recognize(pgm: &[u8]) -> Result<String, String> {
+fn recognize(pgm: &[u8]) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let path = exe
         .parent()
@@ -109,5 +112,5 @@ fn recognize(pgm: &[u8]) -> Result<String, String> {
                 .collect::<String>()
         ));
     }
-    serde_json::from_slice::<String>(&output.stdout).map_err(|err| err.to_string())
+    serde_json::from_slice::<Value>(&output.stdout).map_err(|err| err.to_string())
 }

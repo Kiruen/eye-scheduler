@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod codex;
+mod desktop;
 mod engine;
 mod graphics;
 mod hotspot;
+mod input_events;
 mod native;
 mod speech;
 mod uia_events;
+mod wgc;
 
 use engine::{Engine, Phase};
 use serde_json::{json, Value};
@@ -28,6 +31,7 @@ enum Signal {
     Hooks(Value),
     UiaEvent(Value, Instant),
     UiaHooks(Value),
+    InputHooks(Value),
 }
 
 struct Shared {
@@ -65,6 +69,11 @@ fn wake(state: State<Shared>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn windows_listen(enabled: bool) -> Result<(), String> {
+    native::set_events(enabled)
+}
+
+#[tauri::command]
 fn uia_listen(state: State<Shared>, enabled: bool) -> Result<(), String> {
     state.uia.send(enabled).map_err(|error| error.to_string())
 }
@@ -91,6 +100,29 @@ async fn probe(app: AppHandle, api: String) -> Result<Value, String> {
         let start = Instant::now();
         let data = match api.as_str() {
             "foreground" => native::foreground()?,
+            "windows" => desktop::windows()?,
+            "semantics" => desktop::semantics()?,
+            "self_uia" => desktop::self_controls()?,
+            "self_input" => input_events::self_input()?,
+            "key_state" => input_events::key_state(),
+            "bitblt" => native::gdi_probe(false)?,
+            "printwindow" => native::gdi_probe(true)?,
+            "affinity" => {
+                let overlay = app.get_webview_window("overlay").ok_or("缺少悬浮窗口")?;
+                let hwnd = overlay.hwnd().map_err(|error| error.to_string())?;
+                native::affinity(hwnd.0 as isize)?
+            }
+            "wgc_window" | "wgc_monitor" => {
+                let capture = wgc::capture(api == "wgc_monitor")?;
+                if capture["frameArrived"] == true {
+                    let _ = app.state::<Shared>().tx.send(Signal::UiaEvent(json!({
+                        "event":"WGC_FRAME","source":"WGC","description":"WGC 新帧到达",
+                        "title":capture["name"],"details":capture
+                    }), Instant::now()));
+                }
+                capture
+            }
+            "d3d12" => wgc::d3d12()?,
             "focus" => native::focus()?,
             "input" => {
                 let sample = native::sample().ok_or("Win32 采样不可用")?;
@@ -180,6 +212,7 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
     let mut last_status = Instant::now();
     let mut hooks = Value::Null;
     let mut uia_hooks = Value::Null;
+    let mut input_hooks = Value::Null;
     let mut last_window = Value::Null;
     let mut window_id = 0u64;
     let mut window_events = std::collections::VecDeque::new();
@@ -265,6 +298,7 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
                 changed = false;
             }
             Some(Signal::UiaHooks(status)) => uia_hooks = status,
+            Some(Signal::InputHooks(status)) => input_hooks = status,
             Some(Signal::Hooks(status)) => hooks = status,
             _ => {}
         }
@@ -323,7 +357,7 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
                 "restMs": ms(engine.rest_total + current_rest),
                 "idleMs": sample.as_ref().map(|value| value.idle_ms),
                 "cursor": sample.as_ref().map(|value| value.cursor),
-                "hooks": hooks, "lastWindow": last_window, "windowEvents": window_events, "uiaHooks": uia_hooks, "lastWake": last_wake,
+                "hooks": hooks, "lastWindow": last_window, "windowEvents": window_events, "uiaHooks": uia_hooks, "inputHooks": input_hooks, "lastWake": last_wake,
                 "overlay": overlay_status, "overlayError": overlay_error, "timeline": timeline
             });
             *app.state::<Shared>().latest.lock().unwrap() = value.clone();
@@ -337,7 +371,7 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![mode, scenario, replay, wake, snapshot, pin_dashboard, probe, speech::synthesize, uia_listen])
+        .invoke_handler(tauri::generate_handler![mode, scenario, replay, wake, snapshot, pin_dashboard, probe, speech::synthesize, uia_listen, windows_listen])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.app_handle().exit(0);
@@ -356,6 +390,7 @@ fn main() {
             uia_events::listen(tx.clone(), uia_rx);
             let _ = uia_tx.send(true);
             app.manage(Shared { tx: tx.clone(), latest: Mutex::new(Value::Null), uia: uia_tx });
+            input_events::listen(tx.clone());
             native::listen(tx);
             let handle = app.handle().clone();
             std::thread::spawn(move || run(handle, rx, overlay_status));
@@ -402,4 +437,104 @@ fn native_api_smoke() {
     let codex = codex::handshake().expect("Codex App Server initialization failed");
     assert_eq!(codex["initialized"], true);
     println!("Codex handshake passed: {}", codex);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive Windows session and capture support"]
+fn expanded_windows_smoke() {
+    let (tx, rx) = mpsc::channel();
+    let (control, rx_control) = mpsc::channel();
+    uia_events::listen(tx.clone(), rx_control);
+    native::listen(tx.clone());
+    input_events::listen(tx);
+    control.send(true).unwrap();
+    let mut checks = [false; 3];
+    let end = Instant::now() + Duration::from_secs(15);
+    while !checks.iter().all(|ok| *ok) && Instant::now() < end {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(Signal::Hooks(data)) => {
+                let events = data["events"].as_array().unwrap();
+                assert_eq!(events.len(), 9);
+                assert!(
+                    events.iter().all(|item| item["registered"] == true),
+                    "{events:?}"
+                );
+                println!("WinEvent registrations: {}", events.len());
+                checks[0] = true;
+            }
+            Ok(Signal::InputHooks(data)) => {
+                assert!(
+                    data.as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|item| item["registered"] == true),
+                    "{data}"
+                );
+                println!("Input registrations: {data}");
+                checks[1] = true;
+            }
+            Ok(Signal::UiaHooks(data)) => {
+                let events = data.as_array().unwrap();
+                assert_eq!(events.len(), 6);
+                println!("UIA registrations: {data}");
+                assert!(
+                    events.iter().all(|item| item["registered"] == true),
+                    "{events:?}"
+                );
+                checks[2] = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        checks.iter().all(|ok| *ok),
+        "register result missing: {checks:?}"
+    );
+    crate::native::set_events(false).expect("could not unregister WinEvent hooks");
+    control.send(false).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut disabled = [false; 2];
+    while !disabled.iter().all(|ok| *ok) && Instant::now() < end {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(Signal::Hooks(data))
+                if data["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item["registered"] == false) =>
+            {
+                disabled[0] = true
+            }
+            Ok(Signal::UiaHooks(data))
+                if data
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item["registered"] == false) =>
+            {
+                disabled[1] = true
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(disabled, [true, true]);
+    println!("WinEvent and UIA deregistration reported");
+    println!(
+        "Window enumeration: {} top level windows",
+        desktop::windows().unwrap()["topLevel"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
+    println!(
+        "GDI BitBlt: {}",
+        native::gdi_probe(false).unwrap()["method"]
+    );
+    println!(
+        "UIA cached name query accepted: {}",
+        desktop::semantics().unwrap()["cachedProperty"]
+    );
+    println!("D3D12: {:?}", wgc::d3d12());
+    println!("WGC monitor: {:?}", wgc::capture(true));
 }

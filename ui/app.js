@@ -12,6 +12,15 @@ const probes = [
   ['focus','焦点控件','UI Automation'], ['monitors','显示器','Tauri 2'],
   ['sound','试播提示音','PlaySoundW'], ['clock','高精度时钟','QPC'],
   ['dxgi','显卡帧元数据','DXGI Desktop Duplication'], ['wasapi','默认音频周期','WASAPI'],
+  ['windows','窗口层级与路径','EnumWindows · QueryFullProcessImageNameW'],
+  ['semantics','语义树与模式','UI Automation · MSAA'],
+  ['self_uia','操作本程序测试控件','UIA Value · Invoke'],
+  ['self_input','本程序输入测试','SetCursorPos · SendInput F24'],
+  ['key_state','修饰键状态','GetAsyncKeyState'],
+  ['bitblt','屏幕块复制','BitBlt'], ['printwindow','窗口绘制','PrintWindow'],
+  ['affinity','悬浮窗捕获保护','SetWindowDisplayAffinity'],
+  ['wgc_window','WGC 窗口','FrameArrived'], ['wgc_monitor','WGC 显示器','FrameArrived'],
+  ['d3d12','D3D12 设备','D3D12CreateDevice'],
   ['codex','本机协议握手','Codex App Server'], ['bench','状态机基准','Rust'],
 ];
 
@@ -19,7 +28,7 @@ app.innerHTML = [
   '<header><div class="brand"><div class="mark" aria-hidden="true">◉</div><div><h1>EyeScheduler</h1><p>Windows 视觉调度实验台</p></div></div>',
   '<div class="header-actions"><div class="seg" aria-label="工作模式"><button data-mode="true" aria-pressed="true">场景演示</button><button data-mode="false" aria-pressed="false">实时桌面</button></div><button id="pin" class="outline pin" role="switch" aria-checked="false" aria-label="主面板置顶"><span aria-hidden="true"></span>置顶</button><button id="wake" class="outline">立即接管</button></div></header>',
   '<div class="workspace"><nav id="navigation" aria-label="功能导航"><button data-page="scheduler">视觉调度</button><button data-page="api">接口实测</button><button data-page="vision">画面与模型</button><button data-page="events">系统事件</button><button data-page="voice">语音设置</button></nav><section id="workspace-content"><div id="global-delay" class="delay" hidden><label>执行前延迟 <input id="probe-delay" type="number" min="0" max="60" step="1" value="3"> 秒</label><button id="probe-cancel" disabled>取消</button><span id="probe-countdown" role="status"></span></div>',
-  '<section id="voice-page" class="panel" hidden><div class="section-heading"><div><h2>语音设置</h2><p>Kokoro 82M INT8 · 本地普通话角色</p></div></div><div class="voice-fields"><label>角色 <select id="voice-id"><option value="3">中文女声 01</option><option value="4">中文女声 02</option><option value="5">中文女声 03</option></select></label><label>语速 <input id="voice-speed" type="number" min="0.75" max="1.25" step="0.05" value="1"></label><label>音量 <input id="voice-volume" type="range" min="0" max="100" value="65"></label><label><input id="voice-enabled" type="checkbox"> 自动播报</label><label><input id="voice-approval" type="checkbox" checked> 等待确认</label><label><input id="voice-done" type="checkbox" checked> 任务完成</label><label><input id="voice-timeout" type="checkbox"> 休息超时</label><label><input id="voice-rest" type="checkbox"> 进入休息</label><label><input id="voice-dialog" type="checkbox"> 系统对话框</label><label><input id="voice-input" type="checkbox"> 键鼠活动</label><label><input id="voice-window" type="checkbox"> 窗口切换</label><label><input id="voice-manual" type="checkbox"> 手动接管</label><label><input id="voice-unknown" type="checkbox"> 阅读或未知状态</label><label><input id="voice-hotspot" type="checkbox"> 热点识别完成</label></div><label for="voice-text">试听文本</label><textarea id="voice-text" maxlength="100">嘿，任务完成啦！现在可以回来看看结果。</textarea><div class="actions"><button id="voice-preview">合成并试听</button><button id="voice-stop">停止</button></div><p id="voice-status" role="status"></p></section><p id="speech-notice" role="status"></p><div id="lab-page">',
+  '<section id="voice-page" class="panel" hidden><div class="section-heading"><div><h2>语音设置</h2><p>Kokoro 82M INT8 · 本地普通话角色</p></div></div><div class="voice-fields"><label>角色 <select id="voice-id"><option value="3">中文女声 01</option><option value="4">中文女声 02</option><option value="5">中文女声 03</option></select></label><label>语速 <input id="voice-speed" type="number" min="0.75" max="1.25" step="0.05" value="1"></label><label>音量 <input id="voice-volume" type="range" min="0" max="100" value="65"></label><label><input id="voice-enabled" type="checkbox"> 自动播报</label><label><input id="voice-approval" type="checkbox" checked> 等待确认</label><label><input id="voice-done" type="checkbox" checked> 任务完成</label><label><input id="voice-timeout" type="checkbox"> 休息超时</label><label><input id="voice-candidate" type="checkbox"> 确认等待</label><label><input id="voice-mode" type="checkbox"> 模式切换</label><label><input id="voice-rest" type="checkbox"> 进入休息</label><label><input id="voice-dialog" type="checkbox"> 系统对话框</label><label><input id="voice-input" type="checkbox"> 键鼠活动</label><label><input id="voice-window" type="checkbox"> 窗口切换</label><label><input id="voice-manual" type="checkbox"> 手动接管</label><label><input id="voice-unknown" type="checkbox"> 阅读或未知状态</label><label><input id="voice-hotspot" type="checkbox"> 热点识别完成</label></div><label for="voice-text">试听文本</label><textarea id="voice-text" maxlength="100">嘿，任务完成啦！现在可以回来看看结果。</textarea><div class="actions"><button id="voice-preview">合成并试听</button><button id="voice-stop">停止</button></div><p id="voice-status" role="status"></p></section><p id="speech-notice" role="status"></p><div id="lab-page">',
   '<section class="overview" id="scheduler-overview"><div class="hero" id="hero"><div class="hero-top"><span class="eyebrow">调度状态</span><span class="pill" id="active-mode">演示输入</span></div>',
   '<div class="hero-state"><div class="eye-icon" id="eye" aria-hidden="true"><i></i></div><div><h2 id="phase">正在连接</h2><p id="reason">等待 Rust 状态机</p></div></div>',
   '<div class="rail"><div id="fill"></div></div><div class="rail-note"><span id="phase-note">连接本机运行时</span><span id="phase-time">—</span></div></div>',
@@ -32,10 +41,10 @@ app.innerHTML = [
   '<div class="divider"></div><div class="section-heading"><div><h3>状态时间线</h3></div></div><ol id="timeline" class="timeline"><li>等待首次状态变化</li></ol></article>',
   '<article class="panel" id="api-panel" hidden><div class="section-heading"><div><h2>Windows 接口实测</h2><p>每个按钮直接调用本机接口并返回耗时与数据。</p></div></div><div id="native-signals" class="native-signals">正在注册 WinEvent 与快捷键</div>',
   '<div class="api-grid">', ...probes.map(([id,name,api]) => '<button data-probe="'+id+'"><strong>'+name+'</strong><small>'+api+'</small></button>'), '</div>',
-  '<div class="result"><div><span id="api-name">调用结果</span><span id="api-time"></span></div><pre id="output" aria-live="polite">选择一个接口开始测试</pre><figure id="rect-view" hidden><canvas id="rectangles" width="420" height="135"></canvas><figcaption>DXGI 屏幕坐标 · 蓝框为变化区域，黄框为移动目标</figcaption></figure></div></article></section>',
+  '<div class="voice-fields"><label for="uia-sample-field">本机 UIA 测试字段</label><input id="uia-sample-field" value="等待 UIA 写入"><button id="uia-sample-button">本机 UIA 测试按钮</button><output id="uia-self-result">等待触发</output></div><div class="result"><div><span id="api-name">调用结果</span><span id="api-time"></span></div><pre id="output" aria-live="polite">选择一个接口开始测试</pre><figure id="rect-view" hidden><canvas id="rectangles" width="420" height="135"></canvas><figcaption>DXGI 屏幕坐标 · 蓝框为变化区域，黄框为移动目标</figcaption></figure></div></article></section>',
   '<section class="panel vision" id="vision-panel" hidden><div class="section-heading"><div><h2>画面变化实验</h2><p>比较两个灰度缩略帧，查看阈值以上的像素变化。</p></div><div class="actions"><button data-probe="fixture">重放样例</button><button class="outline" data-probe="frame">采集主屏两帧</button><button data-probe="hotspot">热点文字</button><button data-probe="hotspot_fixture">OCR 样例</button></div></div>',
-  '<div class="frames"><figure><canvas id="gray" width="96" height="54"></canvas><figcaption id="frame-label">合成样例 · 第二帧</figcaption></figure><figure><canvas id="delta" width="96" height="54"></canvas><figcaption>变化热图 · 亮色表示变化较大</figcaption></figure><div class="vision-summary"><strong id="diff-value">—</strong><span>超过阈值的像素比例</span><label>变化阈值 <output id="thresholdLabel">24</output><input id="threshold" type="range" min="1" max="255" value="24"></label><p id="frame-note" role="status">主屏采样仅在手动测试时执行，结果留在本机。</p></div></div><div id="hotspot-result" hidden><pre id="hotspot-text"></pre><button id="hotspot-voice">播报识别文字</button></div></section>',
-  '<article class="panel" id="events-panel" hidden><div class="section-heading"><div><h2>系统事件</h2><p>最近事件、注册状态、窗口与对象详情</p></div><div class="actions"><button id="event-pause">暂停显示</button><button id="uia-stop">注销 UIA</button><button id="uia-start">注册 UIA</button></div></div><div id="event-filters" class="voice-fields"></div><label><input id="event-speech" type="checkbox"> 播报所选事件</label><div id="event-list" class="event-list"></div></article>',
+  '<div class="frames"><figure><canvas id="gray" width="96" height="54"></canvas><figcaption id="frame-label">合成样例 · 第二帧</figcaption></figure><figure><canvas id="delta" width="96" height="54"></canvas><figcaption>变化热图 · 亮色表示变化较大</figcaption></figure><div class="vision-summary"><strong id="diff-value">—</strong><span>超过阈值的像素比例</span><label>变化阈值 <output id="thresholdLabel">24</output><input id="threshold" type="range" min="1" max="255" value="24"></label><p id="frame-note" role="status">主屏采样仅在手动测试时执行，结果留在本机。</p></div></div><div id="hotspot-result" hidden><p id="ocr-metrics"></p><pre id="hotspot-text"></pre><button id="hotspot-voice">播报识别文字</button></div></section>',
+  '<article class="panel" id="events-panel" hidden><div class="section-heading"><div><h2>系统事件</h2><p>最近事件、注册状态、窗口与对象详情</p></div><div class="actions"><button id="event-pause">暂停显示</button><button id="win-stop">注销 WinEvent</button><button id="win-start">注册 WinEvent</button><button id="uia-stop">注销 UIA</button><button id="uia-start">注册 UIA</button></div></div><div id="event-filters" class="voice-fields"></div><label><input id="event-speech" type="checkbox"> 播报所选事件</label><div id="event-list" class="event-list"></div></article>',
   '<footer><span>Ctrl + Alt + F9 确认当前窗口在等待</span><span>Ctrl + Alt + F10 立即接管</span></footer></div></section></div>',
 ].join('');
 
@@ -49,6 +58,12 @@ const calls = {picture: 0, api: 0};
 function paint(state) {
   if (!state) return;
   const previousWake = snapshot?.lastWake?.id;
+  if (snapshot && state.demo !== snapshot.demo && $('#voice-enabled').checked && $('#voice-mode').checked) {
+    scheduleSpeech(state.demo ? '已切换到场景演示。' : '已切换到实时桌面。');
+  }
+  if (snapshot?.state !== 'candidate' && state.state === 'candidate' && $('#voice-enabled').checked && $('#voice-candidate').checked) {
+    scheduleSpeech('正在确认等待状态。');
+  }
   if (snapshot?.state !== 'resting' && state.state === 'resting' && $('#voice-enabled').checked && $('#voice-rest').checked) {
     scheduleSpeech('可以闭眼休息一下。');
   }
@@ -194,6 +209,9 @@ async function probe(api) {
       $('#hotspot-result').hidden = !hotspot;
       if (hotspot) {
         put('#hotspot-text', result.data.text || result.data.note || '未发现可播报文字');
+        const ocr = result.data.ocr;
+        put('#ocr-metrics', ocr ? ocr.models + ' · 推理 ' + ocr.inferenceMs + ' ms · 加载 ' + ocr.loadMs + ' ms · ' +
+          ocr.lines.map(line => Math.round(line.confidence * 100) + '%').join(' / ') : '');
         $('#hotspot-voice').disabled = !result.data.text;
         if (result.data.text && $('#voice-enabled').checked && $('#voice-hotspot').checked) scheduleSpeech(result.data.text);
       }
@@ -221,7 +239,7 @@ let speechTimer;
 let audio;
 let speechBusy = false;
 let speechGeneration = 0;
-const preferences = ['voice-id','voice-speed','voice-volume','voice-enabled','voice-approval','voice-done','voice-timeout','voice-rest','voice-dialog','voice-input','voice-window','voice-manual','voice-unknown','voice-hotspot','probe-delay'];
+const preferences = ['voice-id','voice-speed','voice-volume','voice-enabled','voice-approval','voice-done','voice-timeout','voice-candidate','voice-mode','voice-rest','voice-dialog','voice-input','voice-window','voice-manual','voice-unknown','voice-hotspot','probe-delay'];
 for (const id of preferences) {
   const control = $('#' + id);
   const property = control.type === 'checkbox' ? 'checked' : 'value';
@@ -275,12 +293,12 @@ function showPage(page) {
   window.scrollTo(0, 0);
 }
 function paintEvents(state) {
-  const registrations = [...(state.hooks?.events ?? []), ...(state.uiaHooks ?? [])];
+  const registrations = [...(state.hooks?.events ?? []), ...(state.uiaHooks ?? []), ...(state.inputHooks ?? []), {event:'WGC_FRAME',description:'WGC 新帧到达（运行探针时）',registered:true}];
   const events = state.windowEvents ?? [];
   const old = newestEvent;
   newestEvent = Math.max(old, events[0]?.id ?? 0);
   if (old && newestEvent > old && $('#event-speech').checked && $('#voice-enabled').checked &&
-      state.state === 'watching' && Date.now() >= nextEventSpeech && !speechBusy) {
+      state.state === 'watching' && Date.now() >= nextEventSpeech && !speechBusy && !speechTimer && (!audio || audio.paused || audio.ended)) {
     const chosen = events.find(item => item.id > old && eventPreferences.has(item.event));
     if (chosen) {
       nextEventSpeech = Date.now() + 6000;
@@ -301,7 +319,7 @@ function paintEvents(state) {
         else eventPreferences.delete(item.event);
         localStorage.setItem('event-types', JSON.stringify([...eventPreferences]));
       };
-      label.append(checkbox, ' ' + item.description + (item.registered ? '' : '（注册失败）'));
+      label.append(checkbox, ' ' + item.description + (item.registered ? '' : item.enabled === false ? '（已注销）' : '（未注册）'));
       label.title = '勾选后允许该事件语音播报 · ' + item.event;
       return label;
     }));
@@ -326,16 +344,19 @@ function paintEvents(state) {
 showPage('scheduler');
 function stopSpeech(report = true) {
   clearTimeout(speechTimer);
+  speechTimer = undefined;
+  put('#speech-notice', '');
   speechGeneration++;
   audio?.pause();
   if (report) put('#voice-status', '已停止播放');
 }
 function scheduleSpeech(text) {
   clearTimeout(speechTimer);
-  speechTimer = setTimeout(() => void speak(text), 300);
+  speechTimer = setTimeout(() => { speechTimer = undefined; void speak(text); }, 300);
 }
 async function speak(text) {
   clearTimeout(speechTimer);
+  speechTimer = undefined;
   const generation = ++speechGeneration;
   audio?.pause();
   speechBusy = true;
@@ -395,6 +416,7 @@ if (core && event) {
       if (button.dataset.scenario) await core.invoke('scenario', {id: button.dataset.scenario});
       if (button.dataset.probe) queueProbe(button.dataset.probe);
       if (button.dataset.page) showPage(button.dataset.page);
+      if (button.id === 'win-stop' || button.id === 'win-start') await core.invoke('windows_listen', {enabled: button.id === 'win-start'});
       if (button.id === 'uia-stop' || button.id === 'uia-start') await core.invoke('uia_listen', {enabled: button.id === 'uia-start'});
       if (button.id === 'event-pause') {
         eventsPaused = !eventsPaused;
@@ -404,6 +426,7 @@ if (core && event) {
       if (button.id === 'voice-preview') await speak($('#voice-text').value);
       if (button.id === 'voice-stop') stopSpeech();
       if (button.id === 'probe-cancel') cancelProbe();
+      if (button.id === 'uia-sample-button') put('#uia-self-result', '测试按钮已触发');
       if (button.id === 'hotspot-voice') await speak($('#hotspot-text').textContent);
     } catch (error) {
       put('#output', String(error));

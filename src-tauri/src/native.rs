@@ -285,14 +285,32 @@ unsafe extern "system" fn on_window(
     });
 }
 
+const CHANGE_EVENTS: u32 = WM_APP + 18;
+static EVENT_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_events(enabled: bool) -> Result<(), String> {
+    let thread_id = EVENT_THREAD.load(std::sync::atomic::Ordering::Acquire);
+    if thread_id == 0 {
+        return Err("WinEvent 线程尚未就绪".into());
+    }
+    unsafe {
+        PostThreadMessageW(
+            thread_id,
+            CHANGE_EVENTS,
+            windows::Win32::Foundation::WPARAM(enabled as usize),
+            windows::Win32::Foundation::LPARAM(0),
+        )
+    }
+    .map_err(|error| error.to_string())
+}
+
 pub fn listen(tx: Sender<Signal>) {
     std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
         EVENT_SENDER.with(|slot| slot.replace(Some(tx.clone())));
-        let registered = EVENTS_LIST.iter().map(|&(code, name, description)| {
-            let hook = SetWinEventHook(code, code, None, Some(on_window), 0, 0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            (hook, json!({"event": name, "description": description, "registered": !hook.is_invalid()}))
-        }).collect::<Vec<_>>();
+        let mut message = MSG::default();
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        EVENT_THREAD.store(GetCurrentThreadId(), std::sync::atomic::Ordering::Release);
         let arm = RegisterHotKey(
             None,
             1,
@@ -307,13 +325,28 @@ pub fn listen(tx: Sender<Signal>) {
             VK_F10.0 as u32,
         )
         .is_ok();
-        let _ = tx.send(Signal::Hooks(json!({
-            "foreground": registered[0].1["registered"], "dialog": registered[1].1["registered"],
-            "armHotkey": arm, "wakeHotkey": wake,
-            "events": registered.iter().map(|entry| &entry.1).collect::<Vec<_>>()
-        })));
-        let mut message = MSG::default();
+        let mut registered = Vec::new();
+        let publish = |enabled: bool, registered: &[HWINEVENTHOOK]| {
+            let entries = EVENTS_LIST.iter().enumerate().map(|(index, &(_, event, description))| {
+                json!({"event":event,"description":description,"registered":registered.get(index).is_some_and(|hook| !hook.is_invalid()),"enabled":enabled})
+            }).collect::<Vec<_>>();
+            let _ = tx.send(Signal::Hooks(json!({"foreground":entries[0]["registered"],"dialog":entries[1]["registered"],"armHotkey":arm,"wakeHotkey":wake,"events":entries})));
+        };
+        register_window_events(&mut registered);
+        publish(true, &registered);
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if message.message == CHANGE_EVENTS {
+                let enabled = message.wParam.0 != 0;
+                if enabled && registered.is_empty() {
+                    register_window_events(&mut registered);
+                }
+                if !enabled {
+                    for hook in registered.drain(..).filter(|hook| !hook.is_invalid()) {
+                        let _ = UnhookWinEvent(hook);
+                    }
+                }
+                publish(enabled, &registered);
+            }
             if message.message == WM_HOTKEY {
                 let signal = if message.wParam.0 == 1 {
                     Signal::Arm
@@ -333,16 +366,92 @@ pub fn listen(tx: Sender<Signal>) {
         if wake {
             let _ = UnregisterHotKey(None, 2);
         }
-        for (hook, _) in registered {
-            if !hook.is_invalid() {
-                let _ = UnhookWinEvent(hook);
-            }
+        for hook in registered.into_iter().filter(|hook| !hook.is_invalid()) {
+            let _ = UnhookWinEvent(hook);
         }
     });
 }
 
+unsafe fn register_window_events(hooks: &mut Vec<HWINEVENTHOOK>) {
+    hooks.extend(EVENTS_LIST.iter().map(|&(code, _, _)| {
+        SetWinEventHook(
+            code,
+            code,
+            None,
+            Some(on_window),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    }));
+}
+
 pub const FRAME_W: usize = 96;
 pub const FRAME_H: usize = 54;
+
+pub fn gdi_probe(print: bool) -> Result<Value, String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect).map_err(|error| error.to_string())?;
+        let (width, height) = if print {
+            (rect.right - rect.left, rect.bottom - rect.top)
+        } else {
+            (96, 54)
+        };
+        if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) {
+            return Err("目标窗口尺寸不适合此探针。".into());
+        }
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return Err("GetDC 失败".into());
+        }
+        let result = (|| {
+            let dc = CreateCompatibleDC(Some(screen));
+            if dc.is_invalid() {
+                return Err("CreateCompatibleDC 失败".into());
+            }
+            let result = (|| {
+                let bitmap = CreateCompatibleBitmap(screen, width, height);
+                if bitmap.is_invalid() {
+                    return Err("CreateCompatibleBitmap 失败".into());
+                }
+                let previous = SelectObject(dc, bitmap.into());
+                let result = if print {
+                    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+                    PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(2))
+                        .as_bool()
+                        .then_some(())
+                        .ok_or("PrintWindow 返回失败".into())
+                } else {
+                    BitBlt(dc, 0, 0, width, height, Some(screen), 0, 0, SRCCOPY)
+                        .map_err(|e| e.to_string())
+                };
+                let sample = GetPixel(dc, width / 2, height / 2).0;
+                SelectObject(dc, previous);
+                let _ = DeleteObject(bitmap.into());
+                result?;
+                Ok(json!({"method":if print {"PrintWindow"} else {"BitBlt"},
+                    "width":width,"height":height,"sampleColor":sample, "target": format!("{:#x}", hwnd.0 as usize)}))
+            })();
+            let _ = DeleteDC(dc);
+            result
+        })();
+        ReleaseDC(None, screen);
+        result
+    }
+}
+
+pub fn affinity(raw: isize) -> Result<Value, String> {
+    let hwnd = HWND(raw as *mut _);
+    unsafe {
+        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+            .map_err(|error| error.to_string())?;
+        let mut state = 0;
+        GetWindowDisplayAffinity(hwnd, &mut state).map_err(|error| error.to_string())?;
+        Ok(json!({"affinity":state, "excludeFromCapture":state == WDA_EXCLUDEFROMCAPTURE.0}))
+    }
+}
 
 pub fn frame() -> Result<Vec<u8>, String> {
     capture(FRAME_W, FRAME_H, [0, 0, FRAME_W, FRAME_H])
