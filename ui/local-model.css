@@ -1,0 +1,16 @@
+.local-model-readiness { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.local-model-readiness span { color: var(--muted); font-size: 12px; }
+.local-model-readiness [data-state="ready"] { color: var(--mint); }
+.local-model-readiness [data-state="missing_model"],
+.local-model-readiness [data-state="unavailable"] { color: var(--amber); }
+.local-model-readiness button { font-size: 12px; padding: 5px 8px; }
+.local-model-tests { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 15px; }
+.local-model-test { padding: 12px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: #111b21; }
+.local-model-test h4 { margin: 0 0 9px; }
+.local-model-test label { color: var(--muted); font-size: 12px; }
+.local-model-test textarea { display: block; min-height: 95px; margin: 5px 0 9px; }
+.local-model-preview { margin-top: 9px; }
+.local-model-preview img { display: block; width: 100%; max-height: 300px; object-fit: contain; border-radius: 6px; background: #0c1216; }
+.local-model .local-model-status:not(:empty),
+.local-model .local-model-result { margin-top: 10px; }
+@media (max-width: 800px) { .local-model-tests { grid-template-columns: minmax(0, 1fr); } }

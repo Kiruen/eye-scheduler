@@ -10,6 +10,7 @@ use std::{
 };
 
 const CHAT_URL: &str = "http://127.0.0.1:11434/api/chat";
+const SHOW_URL: &str = "http://127.0.0.1:11434/api/show";
 const MODEL_TAG: &str = "qwen3.5:2b";
 static INFERENCE: Mutex<()> = Mutex::new(());
 
@@ -156,13 +157,7 @@ fn request(
     } else {
         system.to_owned()
     };
-    let client = Client::builder()
-        .no_proxy()
-        .redirect(redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(if settings.think { 300 } else { 120 }))
-        .build()
-        .map_err(|error| format!("无法初始化本地模型连接：{error}"))?;
+    let client = local_client(if settings.think { 300 } else { 120 })?;
     let response = client
         .post(CHAT_URL)
         .json(&json!({
@@ -199,6 +194,36 @@ fn request(
         .read_to_end(&mut bytes)
         .map_err(|error| format!("读取本地模型响应失败：{error}"))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("Ollama 响应格式无效：{error}"))
+}
+
+fn local_client(timeout_seconds: u64) -> Result<Client, String> {
+    Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(timeout_seconds))
+        .build()
+        .map_err(|error| format!("无法初始化本地模型连接：{error}"))
+}
+
+#[tauri::command]
+pub async fn local_model_status() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let response = local_client(5)?
+            .post(SHOW_URL)
+            .json(&json!({"model": MODEL_TAG}))
+            .send();
+        let readiness = match response {
+            Ok(reply) if reply.status().is_success() => "ready",
+            Ok(reply) if reply.status() == StatusCode::NOT_FOUND => "missing_model",
+            Ok(reply) => return Err(format!("Ollama 状态检查返回 HTTP {}。", reply.status())),
+            Err(error) if error.is_connect() || error.is_timeout() => "unavailable",
+            Err(error) => return Err(format!("Ollama 状态检查失败：{error}")),
+        };
+        Ok(json!({"model": MODEL_TAG, "readiness": readiness}))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 async fn run<T: Serialize + Send + 'static>(
@@ -247,9 +272,51 @@ fn summarize(settings: Settings, text: &str) -> Result<Reply<Summary>, String> {
     )
 }
 
-fn screen_image(max_edge: u16) -> Result<String, String> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenImage {
+    image_png: String,
+    width: usize,
+    height: usize,
+    ms: u64,
+}
+
+fn screen_image(max_edge: u16) -> Result<ScreenImage, String> {
+    let start = Instant::now();
     let (pixels, width, height) = native::screen_rgb(usize::from(max_edge))?;
-    encode_png(&pixels, width, height)
+    let image_png = encode_png(&pixels, width, height)?;
+    Ok(ScreenImage {
+        image_png,
+        width,
+        height,
+        ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+#[tauri::command]
+pub async fn capture_model_screen(settings: Option<Settings>) -> Result<ScreenImage, String> {
+    let settings = settings.unwrap_or_default();
+    settings.options()?;
+    tauri::async_runtime::spawn_blocking(move || screen_image(settings.image_edge))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn check_preview(image: &str) -> Result<(), String> {
+    if image.len() > 8 * 1024 * 1024 {
+        return Err("预览截图过大，请重新采集。".into());
+    }
+    let invalid = |_| "预览图片格式无效，请重新采集。".to_owned();
+    let bytes = STANDARD.decode(image).map_err(invalid)?;
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let reader = decoder
+        .read_info()
+        .map_err(|_| "预览图片格式无效，请重新采集。")?;
+    let info = reader.info();
+    if info.width.max(info.height) > 1280 {
+        return Err("预览截图分辨率超出限制，请重新采集。".into());
+    }
+    Ok(())
 }
 
 fn encode_png(pixels: &[u8], width: usize, height: usize) -> Result<String, String> {
@@ -287,10 +354,21 @@ fn review_image(settings: Settings, image: String) -> Result<Reply<ScreenReview>
 #[tauri::command]
 pub async fn analyze_screen(
     settings: Option<Settings>,
+    image_png: Option<String>,
 ) -> Result<ModelResult<ScreenReview>, String> {
     let settings = settings.unwrap_or_default();
     settings.options()?;
-    run(move || review_image(settings, screen_image(settings.image_edge)?)).await
+    run(move || {
+        let image = match image_png {
+            Some(image) => {
+                check_preview(&image)?;
+                image
+            }
+            None => screen_image(settings.image_edge)?.image_png,
+        };
+        review_image(settings, image)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -309,6 +387,16 @@ fn local_model_default_and_partial_settings() {
 
     let invalid: Settings = serde_json::from_value(json!({ "outputTokens": 4096 })).unwrap();
     assert!(invalid.options().is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn model_preview_accepts_valid_bounded_png() {
+    let image = encode_png(&[0, 10, 20], 1, 1).unwrap();
+    assert!(check_preview(&image).is_ok());
+    assert!(check_preview("not base64").is_err());
+    let large = encode_png(&[0; 1281 * 3], 1281, 1).unwrap();
+    assert!(check_preview(&large).is_err());
 }
 
 #[cfg(test)]

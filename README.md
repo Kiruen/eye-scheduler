@@ -62,13 +62,13 @@ Copy-Item src-tauri/target/release/eye-scheduler.exe dist/eye-scheduler.exe
 
 [Kokoro 模型说明](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html) · [RapidOCR](https://github.com/RapidAI/RapidOCR)
 
-「画面与模型」可用本机 Qwen3.5 2B 对热点文字做摘要，或根据一帧主屏画面给出调度建议。可在模型面板调整思考开关和推理参数。[本地模型安装与操作](docs/local-model.md)
+「LLM 模型」用本机 Qwen3.5 2B 做摘要和视觉调度建议。「OCR 识别」支持实机热点、样例以及本地图片，可查看原图、定位框和逐行置信度。[本地模型安装与操作](docs/local-model.md) · [OCR 使用说明](docs/ocr.md)
 
-同页的「摄像头视线」可手动开启 YOLO 睁闭眼识别。校准后，面板显示估算的连续与累计看屏时间。[摄像头视线安装与校准](docs/gaze-tracking.md)
+「YOLO 视线」提供摄像头预览、模型自检和追踪设置。校准后，面板显示估算的连续与累计看屏时间。[摄像头视线安装与校准](docs/gaze-tracking.md)
 
 ## Jev 调度建议
 
-启动 EyeScheduler 前在进程环境中设置 `TYPESAFE_API_KEY`，进入「系统事件」并点击「获取建议」。该操作向 TypeSafe 发送调度模式、阶段、阶段持续时间、输入空闲时长和最近两秒的事件类型计数。界面显示 Jev 选项、置信度和往返耗时。低于 80% 的建议标为需要复核。调度、唤醒和音频提示由本地状态机独立执行。
+启动 EyeScheduler 前在进程环境中设置 `TYPESAFE_API_KEY`。「Jev 决策」可预览请求 JSON、试跑样例并调整回看时长、请求超时和复核阈值。「系统事件」里的实时建议使用这套配置。测试结果显示三项概率、置信度和往返耗时。调度、唤醒和音频提示由本地状态机独立执行。
 
 [TypeSafe System One API](https://api.typesafe.ai/docs)
 

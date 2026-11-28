@@ -45,3 +45,5 @@ Copy-Item -Path "$ttsDeps/sherpa_onnx*" -Destination "$voice/ocr/tts-deps" -Recu
 Copy-Item scripts/recognize.py "$voice/ocr/recognize.py" -Force
 Copy-Item scripts/tts-worker.py "$voice/ocr/tts-worker.py" -Force
 @('python311.zip','.','deps','tts-deps') | Set-Content "$voice/ocr/python311._pth" -Encoding ascii
+& "$voice/ocr/python.exe" "$voice/ocr/recognize.py" --install-models
+if ($LASTEXITCODE) { throw '准备 OCR 模型失败。' }

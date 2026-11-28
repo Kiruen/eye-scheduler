@@ -1,4 +1,5 @@
 import argparse
+import base64
 import json
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -15,7 +16,8 @@ import onnxruntime as ort
 class EyeDetector:
     SIZE = 512
 
-    def __init__(self, path):
+    def __init__(self, path, confidence=0.50):
+        self.confidence = confidence
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
         self.session = ort.InferenceSession(
@@ -41,11 +43,11 @@ class EyeDetector:
         canvas[top:top + rh, left:left + rw] = resized
         tensor = np.ascontiguousarray(canvas[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
         tensor /= 255
-        rows = self.session.run(None, {self.input_name: tensor})[0][0].T
+        rows = self.infer(tensor)[0].T
         if rows.shape[1] != 6:
             raise ValueError("YOLO output must contain boxes and two class scores")
         scores = rows[:, 4:].max(axis=1)
-        rows = rows[scores >= 0.50]
+        rows = rows[scores >= self.confidence]
         if not len(rows):
             return "unknown", None
 
@@ -67,6 +69,9 @@ class EyeDetector:
             return "unknown", None
         state = "open" if labels[0] == 1 else "closed"
         return state, float(eye_scores.max(axis=1).min())
+
+    def infer(self, tensor):
+        return self.session.run(None, {self.input_name: tensor})[0]
 
 
 def gaze_features(points):
@@ -146,7 +151,36 @@ def send(data):
     print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
-def main(camera_index):
+def synthetic_test():
+    started = time.monotonic()
+    detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"))
+    blank = np.zeros((1, 3, detector.SIZE, detector.SIZE), dtype=np.float32)
+    output = detector.infer(blank)
+    if output.shape != (1, 6, 5376) or not np.isfinite(output).all():
+        raise ValueError("YOLO 测试输出的形状或数值不符合预期。")
+    with mp.solutions.face_mesh.FaceMesh(static_image_mode=True, refine_landmarks=True) as mesh:
+        result = mesh.process(np.zeros((240, 320, 3), np.uint8))
+    if result.multi_face_landmarks or float(output[0, 4:].max()) >= 0.50:
+        raise ValueError("空白帧检测到眼睛或人脸。")
+    send({"elapsedMs": round((time.monotonic() - started) * 1000),
+          "anchors": output.shape[-1], "eyeState": "unknown"})
+
+
+def encode_preview(frame, points):
+    height, width = frame.shape[:2]
+    preview = cv2.resize(frame, (320, max(1, round(320 * height / width))))
+    if points is not None:
+        for outer, inner in [(33, 133), (362, 263)]:
+            center = (points[outer] + points[inner]) / 2
+            center = tuple(np.round(center * [preview.shape[1], preview.shape[0]]).astype(int))
+            cv2.circle(preview, center, 5, (95, 211, 131), 2, cv2.LINE_AA)
+    ok, image = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 68])
+    if ok:
+        return base64.b64encode(image).decode("ascii")
+    return None
+
+
+def main(camera_index, confidence, sample_hz, preview):
     commands = SimpleQueue()
 
     def read_commands():
@@ -156,7 +190,7 @@ def main(camera_index):
 
     Thread(target=read_commands, daemon=True).start()
     cv2.setNumThreads(1)
-    detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"))
+    detector = EyeDetector(Path(__file__).with_name("eye-state.onnx"), confidence)
     state = GazeSession()
     camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
     if not camera.isOpened():
@@ -168,6 +202,7 @@ def main(camera_index):
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         calibration_error = None
+        last_preview = -float("inf")
         with mp.solutions.face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True) as mesh:
             while True:
                 try:
@@ -186,6 +221,7 @@ def main(camera_index):
                     raise RuntimeError("摄像头未返回图像。")
                 result = mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
                 eye, confidence, features = "unknown", None, None
+                points = None
                 if result.multi_face_landmarks:
                     points = np.asarray([(p.x, p.y) for p in result.multi_face_landmarks[0].landmark])
                     eye, confidence = detector.observe(frame, points)
@@ -195,17 +231,30 @@ def main(camera_index):
                 snapshot, error = state.update(eye, features, confidence, time.monotonic())
                 if error:
                     calibration_error = error
+                if preview and begin - last_preview >= 0.45:
+                    snapshot["previewJpeg"] = encode_preview(frame, points)
+                    last_preview = begin
                 send(dict(snapshot, error=calibration_error))
-                time.sleep(max(0.0, 0.16 - (time.monotonic() - begin)))
+                time.sleep(max(0.0, 1 / sample_hz - (time.monotonic() - begin)))
     finally:
         camera.release()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("camera_index", type=int)
+    parser.add_argument("camera_index", type=int, nargs="?", default=0)
+    parser.add_argument("--confidence", type=float, default=0.50)
+    parser.add_argument("--sample-hz", type=int, choices=range(2, 11), default=6)
+    parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--test", action="store_true")
     try:
-        main(parser.parse_args().camera_index)
+        args = parser.parse_args()
+        if args.test:
+            synthetic_test()
+        elif 0.25 <= args.confidence <= 0.95:
+            main(args.camera_index, args.confidence, args.sample_hz, args.preview)
+        else:
+            raise ValueError("置信度阈值必须为 0.25–0.95。")
     except Exception as error:
         send({"fatal": str(error)})
         sys.exit(1)

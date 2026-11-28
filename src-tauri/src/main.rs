@@ -159,6 +159,20 @@ async fn probe(app: AppHandle, api: String) -> Result<Value, String> {
     }).await.map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+async fn ocr_run(source: String, settings: hotspot::Settings, image: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || hotspot::run(&source, settings, image.as_deref()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn ocr_status() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(hotspot::status)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
@@ -379,8 +393,10 @@ fn main() {
             mode, scenario, replay, wake, snapshot, pin_dashboard, probe,
             speech::synthesize, uia_listen, windows_listen,
             local_model::summarize_ocr, local_model::analyze_screen,
-            jev::jev_status, jev::jev_advise,
+            local_model::local_model_status, local_model::capture_model_screen,
+            jev::jev_status, jev::jev_preview, jev::jev_advise,
             gaze::gaze_start, gaze::gaze_stop, gaze::gaze_snapshot, gaze::gaze_calibrate,
+            gaze::gaze_check, gaze::gaze_test, ocr_run, ocr_status,
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {

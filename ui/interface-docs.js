@@ -118,6 +118,20 @@ registerInterfaceDocs({
     usage: '通过执行延迟切换到目标。advice 与 reason 供人工参考。',
     example: "const { summary, advice, reason } = await invoke('analyze_screen', {\n  settings: { think: true, contextTokens: 4096 }\n});",
   },
+  capture_model_screen: {
+    title: '截取 LLM 测试画面', api: 'Tauri capture_model_screen · Win32 GDI',
+    summary: '采集一帧彩色主屏并生成受尺寸限制的 PNG。预览和视觉推理使用同一张图。',
+    flow: ['主屏', '缩放与 PNG 编码', '预览与分析'],
+    usage: '在采集前可设置执行延迟，切换到目标应用。',
+    example: "const { imagePng } = await invoke('capture_model_screen');\nawait invoke('analyze_screen', { imagePng });",
+  },
+  local_model_status: {
+    title: '检查本机 LLM', api: 'Ollama · POST /api/show',
+    summary: '检查本机 Ollama 是否运行，以及 Qwen3.5 2B 是否已安装。',
+    flow: ['本机 Ollama', '检查模型', '就绪状态'],
+    usage: '可在安装或启动 Ollama 后重新检查。',
+    example: "const status = await invoke('local_model_status');",
+  },
 });
 
 export function mountInterfaceDocs(app) {

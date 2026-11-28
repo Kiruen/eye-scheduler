@@ -5,6 +5,7 @@ import {mountJev} from './jev.js';
 import { mountInterfaceDocs } from './interface-docs.js';
 import { mountClosedEyes } from './closed-eyes.js';
 import { mountGaze } from './gaze.js';
+import { mountOcr } from './ocr.js';
 
 const core = window.__TAURI__?.core;
 const event = window.__TAURI__?.event;
@@ -50,8 +51,8 @@ app.innerHTML = [
   '<article class="panel" id="api-panel" hidden><div class="section-heading"><div><h2>Windows 接口实测</h2><p>每个按钮直接调用本机接口并返回耗时与数据。</p></div></div><div id="native-signals" class="native-signals">正在注册 WinEvent 与快捷键</div>',
   '<div class="api-grid">', ...probes.map(([id,name,api]) => '<button data-probe="'+id+'"><strong>'+name+'</strong><small>'+api+'</small></button>'), '</div>',
   '<div class="voice-fields"><label for="uia-sample-field">本机 UIA 测试字段</label><input id="uia-sample-field" value="等待 UIA 写入"><button id="uia-sample-button">本机 UIA 测试按钮</button><output id="uia-self-result">等待触发</output></div><div class="result"><div><span id="api-name">调用结果</span><span id="api-time"></span></div><pre id="output" aria-live="polite">选择一个接口开始测试</pre><figure id="rect-view" hidden><canvas id="rectangles" width="420" height="135"></canvas><figcaption>DXGI 屏幕坐标 · 蓝框为变化区域，黄框为移动目标</figcaption></figure></div></article></section>',
-  '<section class="panel vision" id="vision-panel" hidden><div class="section-heading"><div><h2>画面变化实验</h2><p>比较两个灰度缩略帧，查看阈值以上的像素变化。</p></div><div class="actions"><button data-probe="fixture">重放样例</button><button class="outline" data-probe="frame">采集主屏两帧</button><button data-probe="hotspot">热点文字</button><button data-probe="hotspot_fixture">OCR 样例</button></div></div>',
-  '<div class="frames"><figure><canvas id="gray" width="96" height="54"></canvas><figcaption id="frame-label">合成样例 · 第二帧</figcaption></figure><figure><canvas id="delta" width="96" height="54"></canvas><figcaption>变化热图 · 亮色表示变化较大</figcaption></figure><div class="vision-summary"><strong id="diff-value">—</strong><span>超过阈值的像素比例</span><label>变化阈值 <output id="thresholdLabel">24</output><input id="threshold" type="range" min="1" max="255" value="24"></label><p id="frame-note" role="status">主屏采样仅在手动测试时执行，结果留在本机。</p></div></div><div id="hotspot-result" hidden><p id="ocr-metrics"></p><pre id="hotspot-text"></pre><button id="hotspot-voice">播报识别文字</button></div></section>',
+  '<section class="panel vision" id="vision-panel" hidden><div class="section-heading"><div><h2>画面变化实验</h2><p>比较两个灰度缩略帧，查看阈值以上的像素变化。</p></div><div class="actions"><button data-probe="fixture">重放样例</button><button class="outline" data-probe="frame">采集主屏两帧</button><button data-page="ocr">OCR 识别</button><button data-page="llm">LLM 模型</button><button data-page="yolo">YOLO 视线</button></div></div>',
+  '<div class="frames"><figure><canvas id="gray" width="96" height="54"></canvas><figcaption id="frame-label">合成样例 · 第二帧</figcaption></figure><figure><canvas id="delta" width="96" height="54"></canvas><figcaption>变化热图 · 亮色表示变化较大</figcaption></figure><div class="vision-summary"><strong id="diff-value">—</strong><span>超过阈值的像素比例</span><label>变化阈值 <output id="thresholdLabel">24</output><input id="threshold" type="range" min="1" max="255" value="24"></label><p id="frame-note" role="status">主屏采样仅在手动测试时执行，结果留在本机。</p></div></div></section>',
   '<article class="panel" id="events-panel" hidden><div class="section-heading"><div><h2>系统事件</h2><p>最近事件、注册状态、窗口与对象详情</p></div><div class="actions"><button id="event-pause">暂停显示</button><button id="win-stop">注销 WinEvent</button><button id="win-start">注册 WinEvent</button><button id="uia-stop">注销 UIA</button><button id="uia-start">注册 UIA</button></div></div><div id="event-filters" class="voice-fields"></div><label><input id="event-speech" type="checkbox"> 播报所选事件</label><div id="event-list" class="event-list"></div></article>',
   '<footer><span>Ctrl + Alt + F9 确认当前窗口在等待</span><span>Ctrl + Alt + F10 立即接管</span></footer></div></section></div>',
 ].join('');
@@ -64,11 +65,32 @@ $('[data-page="scheduler"]').after(closedEyesNav);
 const paintClosedEyes = mountClosedEyes($('#lab-page'), core && {
   prepare: synthesizeSpeech, speak, schedule: scheduleSpeech, stop: stopSpeech,
 });
+const modulePages = [
+  ['llm', 'LLM 模型'], ['yolo', 'YOLO 视线'], ['jev', 'Jev 决策'], ['ocr', 'OCR 识别'],
+];
+const moduleNav = document.createElement('div');
+moduleNav.className = 'module-nav';
+moduleNav.setAttribute('role', 'group');
+moduleNav.setAttribute('aria-label', '模型与识别');
+for (const [page, title] of modulePages) {
+  const button = document.createElement('button');
+  button.dataset.page = page;
+  button.textContent = title;
+  moduleNav.append(button);
+  const panel = document.createElement('section');
+  panel.id = page + '-panel';
+  panel.className = 'panel module-panel';
+  panel.hidden = true;
+  $('#lab-page').prepend(panel);
+}
+$('#navigation').append(moduleNav);
+const jevShortcut = document.createElement('section');
+$('#events-panel').insertBefore(jevShortcut, $('#event-list'));
 mountInterfaceDocs(app);
-mountGaze($('#vision-panel'), core);
+mountGaze($('#yolo-panel'), core);
+mountJev(core, $('#jev-panel'), jevShortcut);
 $('#replay').dataset.techDoc = 'replay';
 $('#voice-preview').dataset.techDoc = 'synthesize';
-$('#hotspot-voice').dataset.techDoc = 'synthesize';
 for (const family of ['win', 'uia']) {
   for (const action of ['start', 'stop']) $('#' + family + '-' + action).dataset.techDoc = family + '-listen';
 }
@@ -221,12 +243,11 @@ function renderRectangles(data) {
 
 async function probe(api) {
   const id = probes.find(item => item[0] === api);
-  const hotspot = api.startsWith('hotspot');
-  const picture = hotspot || api === 'frame' || api === 'fixture';
+  const picture = api === 'frame' || api === 'fixture';
   const group = picture ? 'picture' : 'api';
   const request = ++calls[group];
   if (picture) {
-    put('#frame-note', api === 'hotspot' ? '第一帧已开始采集，请在接下来的两秒内切换文字。' : '正在计算画面差异…');
+    put('#frame-note', '正在计算画面差异…');
   } else {
     $('#rect-view').hidden = true;
     put('#api-name', id[1] + ' · ' + id[2]);
@@ -238,19 +259,10 @@ async function probe(api) {
     const result = await core.invoke('probe', {api});
     if (request !== calls[group]) return;
     if (picture) {
-      $('#hotspot-result').hidden = !hotspot;
-      if (hotspot) {
-        put('#hotspot-text', result.data.text || result.data.note || '未发现可播报文字');
-        const ocr = result.data.ocr;
-        put('#ocr-metrics', ocr ? ocr.models + ' · 推理 ' + ocr.inferenceMs + ' ms · 加载 ' + ocr.loadMs + ' ms · ' +
-          ocr.lines.map(line => Math.round(line.confidence * 100) + '%').join(' / ') : '');
-        $('#hotspot-voice').disabled = !result.data.text;
-        if (result.data.text && $('#voice-enabled').checked && $('#voice-hotspot').checked) scheduleSpeech(result.data.text);
-      }
       frames = result.data;
       renderFrames();
-      put('#frame-label', (api === 'frame' || api === 'hotspot') ? '本机主屏 · 第二帧' : '合成样例 · 第二帧');
-      put('#frame-note', short(result.ms) + ' ms' + (hotspot ? ' · 帧差、区域截取与 OCR' : api === 'frame' ? ' · 含 90 ms 采样间隔' : ' · 确定性样例'));
+      put('#frame-label', api === 'frame' ? '本机主屏 · 第二帧' : '合成样例 · 第二帧');
+      put('#frame-note', short(result.ms) + ' ms' + (api === 'frame' ? ' · 含 90 ms 采样间隔' : ' · 确定性样例'));
     } else {
       put('#api-time', short(result.ms, 3) + ' ms');
       put('#output', JSON.stringify(result.data, null, 2));
@@ -317,16 +329,17 @@ $('#event-speech').onchange = () => localStorage.setItem('event-speech', String(
 function showPage(page) {
   cancelProbe();
   activePage = page;
-  $('#global-delay').hidden = !['api','vision'].includes(page);
+  $('#global-delay').hidden = !['api','vision','llm','ocr'].includes(page);
   for (const [id, target] of [['scheduler-overview','scheduler'],['scheduler-panel','scheduler'],
     ['api-panel','api'],['vision-panel','vision'],['events-panel','events'],['voice-page','voice'],
-    ['closed-eyes-panel','closed-eyes']]) {
+    ['closed-eyes-panel','closed-eyes'], ...modulePages.map(([key]) => [key + '-panel', key])]) {
     $('#' + id).hidden = page !== target;
   }
   for (const control of document.querySelectorAll('[data-page]')) {
     control.setAttribute('aria-current', control.dataset.page === page ? 'page' : 'false');
   }
   if (snapshot) paintEvents(snapshot);
+  if (page === 'ocr') void ocr.refreshStatus();
   window.scrollTo(0, 0);
 }
 function paintEvents(state) {
@@ -444,13 +457,15 @@ function chooseMessage() {
 chooseMessage();
 $('#message-choice').addEventListener('change', chooseMessage);
 $('#threshold').addEventListener('input', renderFrames);
-mountLocalModel($('#vision-panel'), core, queueProbe, () => {
-  if ($('#hotspot-result').hidden || $('#hotspot-voice').disabled) return '';
-  return $('#hotspot-text').textContent;
+const ocr = mountOcr($('#ocr-panel'), core, {
+  queueProbe, speak,
+  onResult: (data, source) => {
+    if (source === 'hotspot' && data.text && $('#voice-enabled').checked && $('#voice-hotspot').checked) scheduleSpeech(data.text);
+  },
 });
+mountLocalModel($('#llm-panel'), core, queueProbe, ocr.getText);
 
 if (core && event) {
-  void mountJev(core, $('#events-panel'));
   $('#replay').onclick = async () => {
     try {
       const eventName = await core.invoke('replay', {line: $('#payload').value});
@@ -488,7 +503,6 @@ if (core && event) {
       if (button.id === 'voice-stop') stopSpeech();
       if (button.id === 'probe-cancel') cancelProbe();
       if (button.id === 'uia-sample-button') put('#uia-self-result', '测试按钮已触发');
-      if (button.id === 'hotspot-voice') await speak($('#hotspot-text').textContent);
     } catch (error) {
       put('#output', String(error));
     }

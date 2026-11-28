@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
+    path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -19,6 +20,7 @@ pub struct Snapshot {
     calibrated: bool,
     calibrating: bool,
     error: Option<String>,
+    preview_jpeg: Option<String>,
 }
 
 impl Default for Snapshot {
@@ -33,6 +35,7 @@ impl Default for Snapshot {
             calibrated: false,
             calibrating: false,
             error: None,
+            preview_jpeg: None,
         }
     }
 }
@@ -43,6 +46,7 @@ impl Snapshot {
         self.gaze_state = "unknown".into();
         self.current_ms = 0;
         self.confidence = None;
+        self.preview_jpeg = None;
     }
 }
 
@@ -75,7 +79,17 @@ static TRACKER: Mutex<Tracker> = Mutex::new(Tracker {
 });
 
 #[tauri::command]
-pub fn gaze_start(camera_index: Option<u8>) -> Result<Snapshot, String> {
+pub fn gaze_start(
+    camera_index: Option<u8>,
+    confidence: Option<f32>,
+    sample_hz: Option<u8>,
+    preview: Option<bool>,
+) -> Result<Snapshot, String> {
+    let confidence = confidence.unwrap_or(0.50);
+    let sample_hz = sample_hz.unwrap_or(6);
+    if !(0.25..=0.95).contains(&confidence) || !(2..=10).contains(&sample_hz) {
+        return Err("请输入 0.25–0.95 的置信度阈值和 2–10 Hz 的采样频率。".into());
+    }
     let mut tracker = TRACKER.lock().map_err(|error| error.to_string())?;
     if let Some(camera) = &mut tracker.camera {
         if camera
@@ -89,21 +103,17 @@ pub fn gaze_start(camera_index: Option<u8>) -> Result<Snapshot, String> {
     }
     tracker.camera = None;
 
-    let root = std::env::current_exe()
-        .map_err(|error| error.to_string())?
-        .with_file_name("gaze-pack");
-    let python = root.join("python/python.exe");
-    let script = root.join("gaze-worker.py");
-    if !python.is_file() || !script.is_file() || !root.join("eye-state.onnx").is_file() {
-        return Err("本地视线运行包缺失。请按 docs/gaze-tracking.md 安装 gaze-pack。".into());
-    }
-
-    let mut child = Command::new(python)
-        .current_dir(root)
-        .args(["-I", "-X", "utf8"])
-        .arg(script)
+    let mut command = worker_command()?;
+    command
         .arg(camera_index.unwrap_or_default().to_string())
-        .creation_flags(0x08000000)
+        .arg("--confidence")
+        .arg(confidence.to_string())
+        .arg("--sample-hz")
+        .arg(sample_hz.to_string());
+    if preview.unwrap_or(false) {
+        command.arg("--preview");
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -136,6 +146,9 @@ pub fn gaze_start(camera_index: Option<u8>) -> Result<Snapshot, String> {
             }
             if let Ok(mut snapshot) = serde_json::from_value::<Snapshot>(value) {
                 snapshot.running = true;
+                if snapshot.preview_jpeg.is_none() {
+                    snapshot.preview_jpeg = report.snapshot.preview_jpeg.take();
+                }
                 report.snapshot = snapshot;
                 report.updated = Instant::now();
             }
@@ -154,6 +167,83 @@ pub fn gaze_start(camera_index: Option<u8>) -> Result<Snapshot, String> {
     });
     tracker.stopped = None;
     Ok(snapshot)
+}
+
+fn pack_path() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map(|exe| exe.with_file_name("gaze-pack"))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn gaze_check() -> Result<serde_json::Value, String> {
+    let root = pack_path()?;
+    let missing: Vec<&str> = [
+        "python/python.exe",
+        "python/deps/cv2/__init__.py",
+        "python/deps/mediapipe/__init__.py",
+        "python/deps/onnxruntime/__init__.py",
+        "gaze-worker.py",
+        "eye-state.onnx",
+    ]
+    .into_iter()
+    .filter(|path| !root.join(path).is_file())
+    .collect();
+    Ok(serde_json::json!({ "installed": missing.is_empty(), "missing": missing }))
+}
+
+fn worker_command() -> Result<Command, String> {
+    if gaze_check()?["installed"] != true {
+        return Err("本地视线运行包缺失。请按 docs/gaze-tracking.md 安装 gaze-pack。".into());
+    }
+    let root = pack_path()?;
+    let mut command = Command::new(root.join("python/python.exe"));
+    command
+        .current_dir(&root)
+        .args(["-I", "-X", "utf8"])
+        .arg(root.join("gaze-worker.py"))
+        .creation_flags(0x08000000);
+    Ok(command)
+}
+
+#[tauri::command]
+pub async fn gaze_test() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut worker = worker_command()?
+            .arg("--test")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let started = Instant::now();
+        while worker
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_none()
+        {
+            if started.elapsed() > Duration::from_secs(90) {
+                let _ = worker.kill();
+                let _ = worker.wait();
+                return Err("YOLO 本机测试超时。".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let output = worker
+            .wait_with_output()
+            .map_err(|error| error.to_string())?;
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "视线运行包无法加载，请重新安装 gaze-pack。")?;
+        if !output.status.success() || result["eyeState"] != "unknown" {
+            return Err(result["fatal"]
+                .as_str()
+                .unwrap_or("YOLO 本机测试失败。")
+                .into());
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

@@ -42,15 +42,40 @@
 .gaze-metrics [data-gaze-status=away] { color: var(--amber); }
 .gaze-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .gaze-controls label { color: #c2d0d1; font-size: 12px; }
-.gaze-controls input {
-  width: 48px;
+.gaze-controls input[type=number] {
+  width: 5.5em;
   padding: 5px;
   border: 1px solid #40565b;
   border-radius: 6px;
   background: #111c22;
   color: var(--text);
 }
+.gaze-controls input[type=checkbox] { accent-color: var(--mint); }
+.gaze-settings label { display: inline-flex; gap: 5px; align-items: center; }
+.gaze-actions { margin-top: 10px; }
 .gaze-controls button { padding: 6px 9px; font-size: 12px; }
+.gaze-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: #142126;
+  border: 1px solid #2d444a;
+  border-radius: 7px;
+  color: #bdd0d0;
+  font-size: 12px;
+}
+.gaze-runtime button { padding: 6px 9px; font-size: 12px; }
+.gaze-preview { margin: 12px 0 0; }
+.gaze-preview img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid #40565b;
+  border-radius: 8px;
+}
 .gaze-feedback { color: var(--amber); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .gaze-feedback:not(:empty), .gaze-help { margin-top: 8px; }
 .gaze-help { color: #a9babb; font-size: 12px; }

@@ -18,3 +18,9 @@
 .local-model-setup { margin-top: 10px; }
 .local-model-mode span, #local-model-token-help { color: var(--muted); font-size: 12px; }
 .local-model-settings input[type=number] { width: 82px; }
+.workspace .module-nav { display: grid; gap: 6px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.module-panel { min-width: 0; }
+.jev-probabilities { display: grid; gap: 8px; margin: 12px 0; max-width: 470px; }
+.jev-probabilities label { display: grid; grid-template-columns: minmax(7em, max-content) 1fr 3em; align-items: center; gap: 12px; }
+.jev-probabilities meter { width: 100%; }
+#jev-request pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
