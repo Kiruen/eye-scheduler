@@ -50,7 +50,7 @@ pub async fn synthesize(
     text: String,
 ) -> Result<tauri::ipc::Response, String> {
     if ![3, 4, 5].contains(&voice)
-        || !(0.75..=1.25).contains(&speed)
+        || !(0.75..=4.0).contains(&speed)
         || text.trim().is_empty()
         || text.chars().count() > 100
         || text.starts_with('-')
