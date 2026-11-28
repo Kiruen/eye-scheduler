@@ -1,0 +1,6 @@
+{
+  "identifier": "dashboard",
+  "description": "Receive local scheduler diagnostics in the dashboard",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
