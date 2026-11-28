@@ -2,16 +2,20 @@ param([string]$Distribution)
 
 $ErrorActionPreference = 'Stop'
 if (!$Distribution) {
-    $Distribution = if (Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-preview.exe')) {
+    $Distribution = if ((Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-modules.exe')) -or
+        (Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-preview.exe'))) {
         $PSScriptRoot
     } else {
         Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
     }
 }
 $root = (Resolve-Path -LiteralPath $Distribution).Path
-$app = Join-Path $root 'EyeScheduler-preview.exe'
-if (!(Test-Path -LiteralPath $app)) { $app = Join-Path $root 'eye-scheduler.exe' }
-if (!(Test-Path -LiteralPath $app)) { throw '发布目录中缺少 EyeScheduler 可执行文件。' }
+$build = @('EyeScheduler-modules.exe', 'EyeScheduler-preview.exe', 'eye-scheduler.exe') |
+    ForEach-Object { Get-Item -LiteralPath (Join-Path $root $_) -ErrorAction SilentlyContinue } |
+    Sort-Object LastWriteTimeUtc -Descending |
+    Select-Object -First 1
+if (!$build) { throw '发布目录中缺少 EyeScheduler 可执行文件。' }
+$app = $build.FullName
 
 function Read-LocalModels {
     try {
