@@ -44,12 +44,23 @@ pub fn simple_windows() -> Value {
         if pid == std::process::id() || !IsWindowVisible(hwnd).as_bool() {
             return true.into();
         }
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return true.into();
+        }
+        let mut cloaked = 0u32;
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+        if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok()
+            && cloaked != 0
+        {
+            return true.into();
+        }
         let mut title = [0; 256];
         let len = GetWindowTextW(hwnd, &mut title);
         let mut rect = RECT::default();
         if len > 0 && GetWindowRect(hwnd, &mut rect).is_ok() {
             let list = &mut *(arg.0 as *mut Vec<Value>);
-            list.push(json!({"id":hwnd.0 as isize,"title":String::from_utf16_lossy(&title[..len as usize]),
+            list.push(json!({"id":hwnd.0 as isize,"pid":pid,"title":String::from_utf16_lossy(&title[..len as usize]),
                 "rect":[rect.left,rect.top,rect.right,rect.bottom],"minimized":IsIconic(hwnd).as_bool()}));
         }
         true.into()

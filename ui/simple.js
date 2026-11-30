@@ -84,16 +84,16 @@ function localSettings(key) {
 }
 
 export function mountSimple(panel, core, speech) {
-  panel.innerHTML = '<div class="section-heading"><div><h2>简化模式</h2><p>闭眼时监控选定窗口，热点变化排队播报。</p></div><output class="pill" id="simple-state"></output></div>' +
-    '<div class="voice-fields"><button id="simple-start">启动摄像头与监控</button><button id="simple-stop" disabled>停止</button><button id="simple-refresh">刷新窗口</button>' +
+  panel.innerHTML = '<div class="section-heading"><div><h2>简化模式</h2><p>自动发现桌面窗口，闭眼时监控热点并排队播报。</p></div><output class="pill" id="simple-state"></output></div>' +
+    '<div class="voice-fields"><button id="simple-start">启动摄像头与监控</button><button id="simple-stop" disabled>停止</button><label>摄像头 <select id="simple-device"><option value="">正在检测设备…</option></select></label>' +
     '<label><input type="checkbox" id="simple-summary"> 本地 LLM 摘要</label><label><input type="checkbox" id="simple-visual"> 本地视觉 LLM 分析无文字热点</label></div>' +
     '<div class="overview"><div><h3>摄像头 · YOLO</h3><img id="simple-camera" alt="摄像头预览" hidden><p id="simple-eye"></p></div>' +
     '<div><h3>最新变化与 OCR 区域</h3><canvas id="simple-heat" width="120" height="68"></canvas><p id="simple-region"></p></div></div>' +
-    '<details open><summary>监控窗口</summary><p>选中的窗口均参加监控，包括后台窗口。最小化或受保护窗口可能没有可读帧。</p><div class="voice-fields" id="simple-windows"></div></details>' +
+    '<details open><summary>监控窗口 <span id="simple-window-count"></span></summary><p>自动纳入可捕获的普通窗口，包括后台窗口。</p><div id="simple-windows"></div></details>' +
     '<p id="simple-health" role="status"></p><h3>信息流</h3><ol class="timeline" id="simple-log"></ol>';
   const $ = id => panel.querySelector('#simple-' + id);
   const model = createLocalModelClient(core);
-  const picked = new Set();
+  const monitored = new Map();
   const frames = new Map();
   const focus = new Map();
   const errors = new Map();
@@ -135,29 +135,42 @@ export function mountSimple(panel, core, speech) {
     errors.set(key,message);
     note(message);
   }
-  async function windows(render) {
+  let windowSignature = '';
+  async function windows() {
     desktop = await core.invoke('simple_windows');
-    if (render) {
-      $('windows').replaceChildren(...desktop.windows.map(win => {
-        const label = document.createElement('label');
-        const check = document.createElement('input');
-        check.type = 'checkbox';
-        check.checked = picked.has(win.id);
-        check.onchange = () => {
-          if (check.checked) picked.add(win.id);
-          else {
-            picked.delete(win.id);
-            frames.delete(win.id); jobs.delete(win.id); items.delete(win.id);
-            baseline.delete(win.id); seen.delete(win.id);
-          }
-          health();
-        };
-        label.append(check, ' ', win.title, win.minimized?'（最小化）':'');
+    const eligible = desktop.windows.filter(win => !win.minimized);
+    const next = new Map(eligible.map(win => [win.id, win.pid]));
+    for (const [id, pid] of monitored) {
+      if (next.get(id) === pid) continue;
+      for (const store of [frames, focus, errors, jobs, items, baseline, seen, lastVisual]) store.delete(id);
+    }
+    monitored.clear();
+    for (const [id, pid] of next) monitored.set(id, pid);
+    const ordered = eligible.slice().sort((a,b) =>
+      Number(b.id === desktop.input?.window) - Number(a.id === desktop.input?.window));
+    const signature = JSON.stringify(ordered.map(win => [win.id, win.title, win.id === desktop.input?.window]));
+    if (signature !== windowSignature) {
+      windowSignature = signature;
+      const entries = ordered.map(win => {
+        const label = document.createElement('article');
+        label.className = 'simple-window-tile';
+        label.title = win.title;
+        const title = document.createElement('span');
+        title.className = 'simple-window-title';
+        title.textContent = win.title;
+        const state = document.createElement('small');
+        const foreground = win.id === desktop.input?.window;
+        state.textContent = foreground ? '前台' : '后台';
+        label.dataset.foreground = String(foreground);
+        label.append(title, state);
         return label;
-      }));
+      });
+      if (!entries.length) entries.push(document.createTextNode('等待可捕获窗口…'));
+      $('window-count').textContent = ordered.length ? '· '+ordered.length : '';
+      $('windows').replaceChildren(...entries);
     }
     const input = desktop.input;
-    if (!input || latestInput === input.stamp || !picked.has(input.window)) return;
+    if (!input || latestInput === input.stamp || !monitored.has(input.window)) return;
     latestInput = input.stamp;
     const win = desktop.windows.find(win => win.id === input.window);
     if (!win) return;
@@ -192,7 +205,7 @@ export function mountSimple(panel, core, speech) {
     if (frame.error) { frames.delete(frame.id); reportError(frame.id,title+' · '+frame.error); return; }
     errors.delete(frame.id);
     const image = await imageOf(frame.image);
-    if (!phaseIs(token) || !picked.has(frame.id)) return;
+    if (!phaseIs(token) || !monitored.has(frame.id)) return;
     const small = canvas(...GRID).getContext('2d', {willReadFrequently:true});
     small.drawImage(image,0,0,...GRID);
     const current = small.getImageData(0,0,...GRID).data;
@@ -213,7 +226,7 @@ export function mountSimple(panel, core, speech) {
       return crop.toDataURL('image/png').split(',')[1];
     };
     const latest = jobs.get(frame.id);
-    jobs.set(frame.id,{id:frame.id,title,priority:region.relevant?2:0,at:latest?.at ?? performance.now(), area:region.count,
+    jobs.set(frame.id,{id:frame.id,title,priority:region.relevant?2:Number(frame.id === desktop.input?.window),at:latest?.at ?? performance.now(), area:region.count,
       image:encode(image), previous:latest?.rect.join(',') === region.rect.join(',') ? latest.previous : encode(previous.image),
       rect:region.rect});
   }
@@ -243,13 +256,13 @@ export function mountSimple(panel, core, speech) {
     const read = image => core.invoke('ocr_run',{source:'image',image,settings});
     try {
       const response = await read(job.image);
-      if (!phaseIs(token) || !picked.has(job.id)) return;
+      if (!phaseIs(token) || !monitored.has(job.id)) return;
       const lines = splitLines(response.text);
       const rect = job.rect.join(',');
       const earlier = baseline.get(job.id);
       let previous = earlier?.rect === rect ? earlier.lines : null;
       if (!previous && lines.length) previous = splitLines((await read(job.previous)).text);
-      if (!phaseIs(token) || !picked.has(job.id)) return;
+      if (!phaseIs(token) || !monitored.has(job.id)) return;
       baseline.set(job.id,{rect,lines});
       const fresh = novelLines(lines, previous ?? []);
       if (fresh.length) enqueue(job,fresh);
@@ -258,7 +271,7 @@ export function mountSimple(panel, core, speech) {
         const review = $('visual').checked
           ? await modelDeadline(() => model.analyzeScreen(job.image, modelSettings()), 900)
           : null;
-        if (phaseIs(token) && picked.has(job.id)) enqueue(job,[review?.summary ?? '画面发生变化，未识别到新增文字']);
+        if (phaseIs(token) && monitored.has(job.id)) enqueue(job,[review?.summary ?? '画面发生变化，未识别到新增文字']);
       }
       if (phaseIs(token)) note(job.title+' · '+(fresh.length?fresh.length+' 行新增':'无新增文字')+' · OCR 流程 '+Math.round(performance.now()-started)+' ms');
     } catch (error) { if (phaseIs(token)) note(job.title+' · 识别失败 '+error); }
@@ -308,7 +321,7 @@ export function mountSimple(panel, core, speech) {
         const result = await modelDeadline(() => model.summarize('用不超过20个中文字概述：'+rawText,modelSettings()),750);
         if (result?.summary) text = clip(result.summary,30);
       }
-      if (!phaseIs(token) || !picked.has(item.id)) return;
+      if (!phaseIs(token) || !monitored.has(item.id)) return;
       await speech.play(clip(item.title,12)+'。'+text, () => {
         note(item.title+' · 开始播放 · 检测至播放 '+Math.round(performance.now()-item.at)+' ms');
       }, () => phaseIs(token));
@@ -352,11 +365,11 @@ export function mountSimple(panel, core, speech) {
     scanning = true;
     nextScan = performance.now() + TICK;
     try {
-      await windows(false);
+      await windows();
       if (!active || phase !== 'closed') return;
       const token = generation;
       const sampleStart = performance.now();
-      const results = await core.invoke('simple_frames',{windows:[...picked]});
+      const results = await core.invoke('simple_frames',{windows:[...monitored.keys()]});
       sampleMs = lastScan === undefined?performance.now()-sampleStart:performance.now()-lastScan;
       lastScan = performance.now();
       if (!phaseIs(token)) return;
@@ -391,18 +404,27 @@ export function mountSimple(panel, core, speech) {
     $('stop').disabled = true;
     health();
   }
-  $('refresh').onclick = () => windows(true).catch(error=>note(String(error)));
-  $('start').onclick = async () => {
-    if (active || starting) return;
+  let opened = false;
+  let stopping = false;
+  async function detectDevices() {
+    const devices = await core.invoke('gaze_devices');
+    const preferred = localSettings('eyescheduler-gaze-settings').cameraId;
+    $('device').replaceChildren(...devices.map(device => new Option(device.name, device.id)));
+    if (!devices.length) $('device').append(new Option('未发现摄像头', ''));
+    $('device').value = devices.some(device => device.id === preferred) ? preferred : devices[0]?.id ?? '';
+    return $('device').value;
+  }
+  async function start() {
+    if (active || starting || stopping) return;
     starting = true;
-    $('start').disabled = true;
+    $('start').disabled = $('device').disabled = true;
     try {
-      await windows(true);
-      if (!picked.size) { note('请先选择至少一个窗口。'); return; }
+      await windows();
       const settings = localSettings('eyescheduler-gaze-settings');
-      const devices = await core.invoke('gaze_devices');
-      const cameraId = devices.find(device => device.id === settings.cameraId)?.id ?? devices[0]?.id;
+      const cameraId = await detectDevices();
       if (!cameraId) throw new Error('未发现摄像头');
+      const existing = await core.invoke('gaze_snapshot');
+      if (existing.running) await core.invoke('gaze_stop');
       await core.invoke('gaze_start',{cameraId, confidence:settings.confidence ?? .5,sampleHz:Math.max(5,settings.sampleHz ?? 8),preview:true});
       active = true;
       session++;
@@ -424,10 +446,26 @@ export function mountSimple(panel, core, speech) {
       void eyeTick();
       void tick();
     } catch (error) { note('启动失败 · '+error); }
-    finally { starting = false; $('start').disabled = active; }
+    finally { starting = false; $('start').disabled = active; $('device').disabled = false; }
+  }
+  $('start').onclick = () => void start();
+  $('stop').onclick = async () => {
+    $('stop').disabled = $('device').disabled = true;
+    stopping = true;
+    try { await stop(); }
+    finally { stopping = false; $('device').disabled = false; }
   };
-  $('stop').onclick = () => { $('stop').disabled = true; void stop(); };
+  $('device').onchange = async () => {
+    const settings = localSettings('eyescheduler-gaze-settings');
+    localStorage.setItem('eyescheduler-gaze-settings', JSON.stringify({...settings, cameraId:$('device').value}));
+    if (!active) { void start(); return; }
+    $('device').disabled = true;
+    stopping = true;
+    try { await stop(); }
+    finally { stopping = false; }
+    await start();
+  };
   $('state').textContent = PHASE.idle;
-  if (!core) $('start').disabled = $('refresh').disabled = true;
-  return {open:()=>core && windows(true).catch(error=>note(String(error))), busy:()=>active && phase === 'closed', running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); } }};
+  if (!core) $('start').disabled = $('device').disabled = true;
+  return {open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && phase === 'closed', running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); } }};
 }
