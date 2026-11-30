@@ -372,7 +372,9 @@ export function mountSimple(panel, core, speech) {
         if ($('camera').getAttribute('src') !== source) $('camera').src = source;
         $('camera').hidden = false;
       }
-      $('eye').textContent = (report.eyeState ?? 'unknown')+' · '+(report.confidence == null?'—':Math.round(report.confidence*100)+'%');
+      const eyeLabel = {open:'睁眼', closed:'闭眼'}[report.eyeState] ?? '状态未知';
+      const sourceLabel = {yolo:'YOLO', landmarks:'眼睑关键点', noFace:'未检测到人脸', uncertain:'双眼证据不足'}[report.eyeSource];
+      $('eye').textContent = [eyeLabel, sourceLabel, report.confidence == null ? null : Math.round(report.confidence*100)+'%'].filter(Boolean).join(' · ');
       if (report.error) reportError('camera',report.error);
       if (report.running && report.eyeState === 'closed') closedAt ??= performance.now();
       else closedAt = undefined;

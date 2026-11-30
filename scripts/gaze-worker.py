@@ -74,6 +74,38 @@ class EyeDetector:
         return self.session.run(None, {self.input_name: tensor})[0]
 
 
+# Landmarks describe lid geometry even when the YOLO model finds no boxes.
+EYE_IDS = [(33, 133, 160, 144, 158, 153), (362, 263, 385, 380, 387, 373)]
+
+
+def landmark_eye_state(points, width, height):
+    widths, ratios = [], []
+    for indices in EYE_IDS:
+        a, b, c, d, e, f = points[list(indices)] * [width, height]
+        horizontal = np.linalg.norm(a - b)
+        if not np.isfinite(horizontal) or horizontal < 12:
+            return "unknown"
+        widths.append(horizontal)
+        ratios.append((np.linalg.norm(c - d) + np.linalg.norm(e - f)) / (2 * horizontal))
+    if not np.isfinite(ratios).all() or min(widths) < 0.60 * max(widths):
+        return "unknown"
+    if min(ratios) >= 0.23 and max(ratios) <= 0.55:
+        return "open"
+    if min(ratios) >= 0.02 and max(ratios) <= 0.14:
+        return "closed"
+    return "unknown"
+
+
+def observe_eyes(detector, frame, points):
+    if points is None:
+        return "unknown", None, "noFace"
+    eye, confidence = detector.observe(frame, points)
+    if eye != "unknown":
+        return eye, confidence, "yolo"
+    eye = landmark_eye_state(points, frame.shape[1], frame.shape[0])
+    return eye, None, "landmarks" if eye != "unknown" else "uncertain"
+
+
 def gaze_features(points):
     # Project each iris onto the eye's axes, measured in units of eye width.
     offsets = []
@@ -210,21 +242,21 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
             if not ok:
                 raise RuntimeError("摄像头未返回图像。")
             result = mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            eye, confidence, features = "unknown", None, None
+            features = None
             points = None
             if result.multi_face_landmarks:
                 points = np.asarray([(p.x, p.y) for p in result.multi_face_landmarks[0].landmark])
-                eye, confidence = detector.observe(frame, points)
-                if eye == "open":
-                    # Scale the axes consistently for non-square camera frames.
-                    features = gaze_features(points * [frame.shape[1] / frame.shape[0], 1])
+            eye, confidence, source = observe_eyes(detector, frame, points)
+            if eye == "open":
+                # Scale the axes consistently for non-square camera frames.
+                features = gaze_features(points * [frame.shape[1] / frame.shape[0], 1])
             snapshot, error = state.update(eye, features, confidence, time.monotonic())
             if error:
                 calibration_error = error
             if preview and begin - last_preview >= 0.45:
                 snapshot["previewJpeg"] = encode_preview(frame, points)
                 last_preview = begin
-            send(dict(snapshot, error=calibration_error))
+            send(dict(snapshot, eyeSource=source, error=calibration_error))
             time.sleep(max(0.0, 1 / sample_hz - (time.monotonic() - begin)))
     finally:
         camera.release()

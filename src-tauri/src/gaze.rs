@@ -13,6 +13,7 @@ use std::{
 pub struct Snapshot {
     running: bool,
     eye_state: String,
+    eye_source: Option<String>,
     gaze_state: String,
     current_ms: u64,
     total_ms: u64,
@@ -28,6 +29,7 @@ impl Default for Snapshot {
         Self {
             running: false,
             eye_state: "unknown".into(),
+            eye_source: None,
             gaze_state: "unknown".into(),
             current_ms: 0,
             total_ms: 0,
@@ -43,6 +45,7 @@ impl Default for Snapshot {
 impl Snapshot {
     fn clear_observation(&mut self) {
         self.eye_state = "unknown".into();
+        self.eye_source = None;
         self.gaze_state = "unknown".into();
         self.current_ms = 0;
         self.confidence = None;
