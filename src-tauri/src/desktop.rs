@@ -192,46 +192,105 @@ pub fn self_controls() -> Result<Value, String> {
     })
 }
 
+unsafe fn readable_text(item: &IUIAutomationElement, anchored: bool) -> Option<String> {
+    if item.CurrentIsPassword().ok()?.as_bool() || item.CurrentIsOffscreen().ok()?.as_bool() {
+        return None;
+    }
+    let kind = item.CurrentControlType().ok()?;
+    let text = if kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId {
+        item.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|pattern| pattern.CurrentValue())
+            .map(|text| text.to_string())
+            .or_else(|_| {
+                item.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?
+                    .DocumentRange()?
+                    .GetText(400)
+                    .map(|text| text.to_string())
+            })
+            .ok()
+    } else if kind == UIA_TextControlTypeId
+        || kind == UIA_HyperlinkControlTypeId
+        || (anchored && (kind == UIA_ButtonControlTypeId || kind == UIA_CheckBoxControlTypeId))
+    {
+        item.CurrentName().ok().map(|text| text.to_string())
+    } else {
+        None
+    }?;
+    let text: String = text.trim().chars().take(400).collect();
+    (!text.is_empty()).then_some(text)
+}
+
 #[tauri::command]
-pub async fn simple_pointer_text(x: i32, y: i32, window: isize) -> Result<String, String> {
+pub async fn simple_region_text(
+    window: isize,
+    bounds: [i32; 4],
+    anchor: Option<[i32; 2]>,
+) -> Result<Vec<String>, String> {
+    use std::time::{Duration, Instant};
+    static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     tauri::async_runtime::spawn_blocking(move || {
+        let Ok(_guard) = WORKER.try_lock() else {
+            return Ok(Vec::new());
+        };
         let result = with_uia(|automation| unsafe {
-            let hwnd = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
-            if hwnd.0 as isize != window {
-                return Ok(Value::Null);
+            let hwnd = HWND(window as *mut _);
+            let mut texts = Vec::new();
+            if let Some([x, y]) = anchor {
+                let point = POINT { x, y };
+                if GetAncestor(WindowFromPoint(point), GA_ROOT) == hwnd {
+                    if let Ok(item) = automation.ElementFromPoint(point) {
+                        let kind = item.CurrentControlType().ok();
+                        if kind != Some(UIA_DocumentControlTypeId) {
+                            if let Some(text) = readable_text(&item, true) {
+                                texts.push(text);
+                            }
+                        }
+                    }
+                }
             }
-            let item = automation.ElementFromPoint(POINT { x, y })?;
-            if item.CurrentIsPassword().unwrap_or(true.into()).as_bool() {
-                return Ok(Value::Null);
+            let walker = automation.ControlViewWalker()?;
+            let root = automation.ElementFromHandle(hwnd)?;
+            let [left, top, right, bottom] = bounds;
+            let deadline = Instant::now() + Duration::from_millis(160);
+            let mut stack = vec![(root, false)];
+            for _ in 0..100 {
+                if Instant::now() >= deadline || texts.len() >= 8 {
+                    break;
+                }
+                let Some((item, visit_sibling)) = stack.pop() else {
+                    break;
+                };
+                if visit_sibling {
+                    if let Ok(next) = walker.GetNextSiblingElement(&item) {
+                        stack.push((next, true));
+                    }
+                }
+                if let Ok(rect) = item.CurrentBoundingRectangle() {
+                    if rect.right > rect.left && rect.bottom > rect.top {
+                        let width = rect.right.min(right) - rect.left.max(left);
+                        let height = rect.bottom.min(bottom) - rect.top.max(top);
+                        if width <= 0 || height <= 0 {
+                            continue;
+                        }
+                        let area =
+                            i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
+                        if i64::from(width) * i64::from(height) * 2 >= area {
+                            if let Some(text) = readable_text(&item, false) {
+                                if !texts.contains(&text) {
+                                    texts.push(text);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if let Ok(child) = walker.GetFirstChildElement(&item) {
+                    stack.push((child, true));
+                }
             }
-            let kind = item.CurrentControlType()?.0;
-            if ![
-                UIA_TextControlTypeId.0,
-                UIA_EditControlTypeId.0,
-                UIA_HyperlinkControlTypeId.0,
-            ]
-            .contains(&kind)
-            {
-                return Ok(Value::Null);
-            }
-            let value = if kind == UIA_EditControlTypeId.0 {
-                item.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .and_then(|pattern| pattern.CurrentValue())
-                    .ok()
-                    .map(|v| v.to_string())
-            } else {
-                None
-            };
-            let value = value
-                .filter(|text| !text.trim().is_empty())
-                .or_else(|| item.CurrentName().ok().map(|v| v.to_string()));
-            Ok(json!(value.map(|text| text
-                .trim()
-                .chars()
-                .take(120)
-                .collect::<String>())))
+            Ok(json!(texts))
         })?;
-        Ok(result.as_str().unwrap_or_default().to_string())
+        serde_json::from_value(result).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?

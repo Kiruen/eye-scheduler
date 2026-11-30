@@ -14,33 +14,59 @@ use std::{
 use tauri::Manager;
 
 enum CueRequest {
-    Eye(bool, u8),
-    Screen(String, u8),
+    Eye(bool, u8, i32),
+    Screen(String, u8, i32, u64, mpsc::Sender<Result<bool, String>>),
 }
-static SYSTEM_SCREEN_BUSY: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static SYSTEM_SPEECH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[tauri::command]
-pub fn screen_audio_busy() -> bool {
-    SYSTEM_SCREEN_BUSY.load(Ordering::Acquire)
+pub fn stop_system_speech() {
+    SYSTEM_SPEECH_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+fn system_rate(speed: Option<f64>) -> i32 {
+    (speed.unwrap_or(1.0).clamp(0.5, 4.0).log2() * 5.0)
+        .round()
+        .clamp(-10.0, 10.0) as i32
+}
+
+fn queue_system_speech(
+    text: String,
+    volume: u8,
+    speed: Option<f64>,
+) -> Result<mpsc::Receiver<Result<bool, String>>, String> {
+    eye_cue_prepare();
+    let (done, completion) = mpsc::channel();
+    let generation = SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire);
+    EYE_CUE_WORKER
+        .get()
+        .ok_or("Windows SAPI unavailable")?
+        .send(CueRequest::Screen(
+            text.chars().take(100).collect(),
+            volume,
+            system_rate(speed),
+            generation,
+            done,
+        ))
+        .map_err(|_| "Windows SAPI unavailable".to_string())?;
+    Ok(completion)
 }
 
 #[tauri::command]
-pub fn screen_read_first(text: String, volume: u8) -> bool {
-    if volume == 0 || !EYE_CUE_READY.load(Ordering::Acquire) || text.trim().is_empty() {
-        return false;
+pub async fn speak_system(text: String, volume: u8, speed: Option<f64>) -> Result<bool, String> {
+    if text.trim().is_empty() || volume == 0 {
+        return Ok(true);
     }
-    SYSTEM_SCREEN_BUSY.store(true, Ordering::Release);
-    let sent = EYE_CUE_WORKER.get().is_some_and(|worker| {
-        worker
-            .send(CueRequest::Screen(text.chars().take(25).collect(), volume))
-            .is_ok()
-    });
-    if !sent {
-        SYSTEM_SCREEN_BUSY.store(false, Ordering::Release);
-    }
-    sent
+    let completion = queue_system_speech(text, volume, speed)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        completion
+            .recv()
+            .map_err(|_| "Windows SAPI unavailable".to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
+
 static EYE_CUE_WORKER: std::sync::OnceLock<mpsc::Sender<CueRequest>> = std::sync::OnceLock::new();
 static EYE_CUE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -54,7 +80,12 @@ pub fn eye_cue_prepare() {
 }
 
 #[tauri::command]
-pub fn eye_cue(closed: bool, mode: String, volume: u8) -> Result<String, String> {
+pub fn eye_cue(
+    closed: bool,
+    mode: String,
+    volume: u8,
+    speed: Option<f64>,
+) -> Result<String, String> {
     if volume == 0 {
         return Ok("已静音".into());
     }
@@ -64,9 +95,11 @@ pub fn eye_cue(closed: bool, mode: String, volume: u8) -> Result<String, String>
     if mode == "system" {
         eye_cue_prepare();
         if EYE_CUE_READY.load(Ordering::Acquire)
-            && EYE_CUE_WORKER
-                .get()
-                .is_some_and(|worker| worker.send(CueRequest::Eye(closed, volume)).is_ok())
+            && EYE_CUE_WORKER.get().is_some_and(|worker| {
+                worker
+                    .send(CueRequest::Eye(closed, volume, system_rate(speed)))
+                    .is_ok()
+            })
         {
             return Ok("Windows 系统 TTS 已提交".into());
         }
@@ -84,7 +117,9 @@ fn system_cue_worker(receiver: mpsc::Receiver<CueRequest>) {
     use windows::{
         core::BSTR,
         Win32::{
-            Media::Speech::{ISpeechVoice, SVSFDefault, SVSFlagsAsync, SpVoice},
+            Media::Speech::{
+                ISpeechVoice, SVSFDefault, SVSFPurgeBeforeSpeak, SVSFlagsAsync, SpVoice,
+            },
             System::Com::*,
         },
     };
@@ -114,45 +149,56 @@ fn system_cue_worker(receiver: mpsc::Receiver<CueRequest>) {
                 .Item(0)
                 .ok()
         });
-        let Some(token) = token else {
-            return;
-        };
-        if voice.putref_Voice(&token).is_err() {
-            return;
+        if let Some(token) = token {
+            let _ = voice.putref_Voice(&token);
         }
         if voice.SetVolume(0).is_ok() {
             let _ = voice.Speak(&BSTR::from("就绪"), SVSFDefault);
         }
         EYE_CUE_READY.store(true, Ordering::Release);
-        loop {
-            match receiver.recv_timeout(Duration::from_millis(35)) {
-                Ok(request) => {
-                    let (text, volume, cue) = match request {
-                        CueRequest::Eye(closed, volume) => (
-                            if closed { "闭眼了" } else { "睁眼了" }.to_string(),
-                            volume,
-                            Some(closed),
-                        ),
-                        CueRequest::Screen(text, volume) => (text, volume, None),
-                    };
-                    if voice.SetVolume(i32::from(volume.min(100))).is_err()
-                        || voice.Speak(&BSTR::from(text), SVSFlagsAsync).is_err()
-                    {
-                        if let Some(closed) = cue {
-                            let _ = native_eye_tone(closed);
-                        } else {
-                            SYSTEM_SCREEN_BUSY.store(false, Ordering::Release);
-                        }
+        while let Ok(request) = receiver.recv() {
+            let (text, volume, rate, cue, generation, completion) = match request {
+                CueRequest::Eye(closed, volume, rate) => (
+                    if closed { "闭眼了" } else { "睁眼了" }.to_string(),
+                    volume,
+                    rate,
+                    Some(closed),
+                    SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire),
+                    None,
+                ),
+                CueRequest::Screen(text, volume, rate, generation, done) => {
+                    (text, volume, rate, None, generation, Some(done))
+                }
+            };
+            let result: Result<bool, String> = (|| {
+                let canceled = || SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire) != generation;
+                if canceled() {
+                    return Ok(false);
+                }
+                voice
+                    .SetVolume(i32::from(volume.min(100)))
+                    .map_err(|error| error.to_string())?;
+                voice.SetRate(rate).map_err(|error| error.to_string())?;
+                voice
+                    .Speak(&BSTR::from(text), SVSFlagsAsync)
+                    .map_err(|error| error.to_string())?;
+                while voice
+                    .WaitUntilDone(25)
+                    .map_err(|error| error.to_string())?
+                    .0
+                    == 0
+                {
+                    if canceled() {
+                        let _ = voice.Speak(&BSTR::default(), SVSFPurgeBeforeSpeak);
+                        return Ok(false);
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if SYSTEM_SCREEN_BUSY.load(Ordering::Acquire)
-                        && voice.WaitUntilDone(0).is_ok_and(|done| done.0 != 0)
-                    {
-                        SYSTEM_SCREEN_BUSY.store(false, Ordering::Release);
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(!canceled())
+            })();
+            if let Some(done) = completion {
+                let _ = done.send(result);
+            } else if let (Err(_), Some(closed)) = (result, cue) {
+                let _ = native_eye_tone(closed);
             }
         }
         EYE_CUE_READY.store(false, Ordering::Release);
@@ -478,27 +524,25 @@ fn system_screen_audio_drains_after_reopening() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(EYE_CUE_READY.load(Ordering::Acquire));
-    assert!(eye_cue(true, "system".into(), 65)
+    assert!(eye_cue(true, "system".into(), 65, Some(1.1))
         .unwrap()
         .contains("已提交"));
-    assert!(screen_read_first(
+    let reading = queue_system_speech(
         "这是闭眼以后读取的桌面内容，当前短句应该完整播放。".into(),
-        65
-    ));
+        65,
+        Some(1.1),
+    )
+    .unwrap();
     std::thread::sleep(Duration::from_millis(350));
-    assert!(screen_audio_busy());
-    assert!(eye_cue(false, "system".into(), 65)
+    assert!(eye_cue(false, "system".into(), 65, Some(1.1))
         .unwrap()
         .contains("已提交"));
-    std::thread::sleep(Duration::from_millis(200));
     assert!(
-        screen_audio_busy(),
+        reading.try_recv().is_err(),
         "reopening truncated the queued system speech"
     );
-    let until = std::time::Instant::now() + Duration::from_secs(12);
-    while screen_audio_busy() && std::time::Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    assert!(!screen_audio_busy());
-    println!("Windows SAPI queue drained after reopening");
+    assert!(reading
+        .recv_timeout(Duration::from_secs(12))
+        .unwrap()
+        .unwrap());
 }

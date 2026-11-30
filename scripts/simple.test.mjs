@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {choose, changedRegion, changedRegions, distanceToBox, novelLines, eyeAnnouncement, stopOnEyeTransition} from '../ui/simple.js';
+import {choose, changedRegion, changedRegions, distanceToBox, novelLines, eyeAnnouncement, stopOnEyeTransition, canStartReading, preferSystemText, speechChunk} from '../ui/simple.js';
 
 test('mouse relevance prioritizes the conversation region over larger sidebar changes', () => {
   const before = new Uint8ClampedArray(120 * 68 * 4);
@@ -55,4 +55,44 @@ test('opening or brief uncertainty never truncates a line that has started', () 
   assert.equal(stopOnEyeTransition('open',true),false);
   assert.equal(stopOnEyeTransition('unknown',true),false);
   assert.equal(stopOnEyeTransition('open',false),true);
+});
+
+test('UIA takes priority even if OCR returns sooner', async () => {
+  const system = Promise.resolve().then(() => ['system text']);
+  assert.deepEqual(await preferSystemText(system, Promise.resolve(['ocr text'])),
+    {lines:['system text'], source:'UIA'});
+});
+
+test('OCR handles missing, failed or stalled system providers', async () => {
+  for (const system of [Promise.resolve([]), Promise.reject(new Error('provider failed')), new Promise(() => {})].map(p => {
+    void p.catch(() => {});
+    return p;
+  })) {
+    assert.deepEqual(await preferSystemText(system,Promise.resolve(['ocr text']),10),
+      {lines:['ocr text'], source:'OCR'});
+  }
+});
+
+test('reading delay starts with closure and expires only if eyes are still closed', () => {
+  assert.equal(canStartReading(1499,1000,500,false),false);
+  assert.equal(canStartReading(1500,1000,500,false),true);
+  assert.equal(canStartReading(1500,1000,500,true),false);
+  assert.equal(canStartReading(1500,undefined,0,false),false);
+  assert.equal(canStartReading(1000,1000,0,false),true);
+});
+
+test('a long title stays whole and queued content drains without losing a tail', () => {
+  const title = 'a'.repeat(55);
+  const paragraph = 'b'.repeat(190);
+  const first = speechChunk([title, paragraph, 'tail']);
+  assert.equal(first.text, title);
+  let rest = first.rest;
+  let playback = '';
+  while (rest.length) {
+    const chunk = speechChunk(rest);
+    assert.ok(Array.from(chunk.text).length <= 85);
+    playback += chunk.text.replaceAll('。','');
+    rest = chunk.rest;
+  }
+  assert.equal(playback, paragraph + 'tail');
 });

@@ -58,7 +58,7 @@ for hz in (6, 8, 10):
                 begin = None
                 if eye == "open":
                     open_begin = now if open_begin is None else open_begin
-                    if phase == "closed" and now - open_begin < .25:
+                    if phase == "closed" and now - open_begin < .10:
                         continue
                 else:
                     open_begin = None

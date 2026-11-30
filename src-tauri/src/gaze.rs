@@ -7,6 +7,13 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
+use tauri::{AppHandle, Emitter};
+
+static EYE_EVENTS: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+pub fn attach_eye_events(app: AppHandle) {
+    let _ = EYE_EVENTS.set(app);
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -312,8 +319,23 @@ fn spawn_worker() -> Result<Camera, String> {
                 if snapshot.preview_jpeg.is_none() {
                     snapshot.preview_jpeg = report.snapshot.preview_jpeg.take();
                 }
+                let observation = EYE_EVENTS.get().map(|_| {
+                    serde_json::json!({
+                        "running": true,
+                        "eyeState": snapshot.eye_state,
+                        "eyeSource": snapshot.eye_source,
+                        "confidence": snapshot.confidence,
+                        "eyeRatios": snapshot.eye_ratios,
+                        "closedLimits": snapshot.closed_limits,
+                        "error": snapshot.error,
+                    })
+                });
                 report.snapshot = snapshot;
                 report.updated = Instant::now();
+                drop(report);
+                if let (Some(app), Some(observation)) = (EYE_EVENTS.get(), observation) {
+                    let _ = app.emit_to("main", "eye-observation", observation);
+                }
             }
         }
         if let Ok(mut report) = reader_report.lock() {
