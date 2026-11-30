@@ -186,10 +186,10 @@ export function mountSimple(panel, core, speech) {
   let readiness = '';
   let ocrInFlight;
   let cueUntil = 0;
-  let lastEye, announcement, deferredEyeCue, audible = false, firstReadSent = false;
+  let lastEye, announcement, mutedRound = false, audible = false, firstReadSent = false;
   $('cue').value = localStorage.getItem('eyescheduler-eye-cue') === 'native' ? 'native' : 'system';
   $('cue').onchange = () => localStorage.setItem('eyescheduler-eye-cue', $('cue').value);
-  const phaseIs = token => active && phase === 'closed' && generation === token;
+  const phaseIs = token => active && phase === 'closed' && !mutedRound && generation === token;
   const readingAllowed = () => canStartReading(performance.now(),closedEntered,detection.readDelayMs,openAt !== undefined);
   const note = message => {
     const item = document.createElement('li');
@@ -215,13 +215,18 @@ export function mountSimple(panel, core, speech) {
     phase = value;
     $('state').textContent = PHASE[phase];
     note(PHASE[phase]);
-    if (value === 'closed') { firstContext = null; firstReadSent = false; closedEntered = closedAt ?? performance.now(); nextScan = 0; }
+    if (value === 'closed') { mutedRound = false; firstContext = null; firstReadSent = false; closedEntered = closedAt ?? performance.now(); nextScan = 0; }
     if (value !== 'closed' && value !== 'open') return;
     const line = eyeAnnouncement(lastEye, value);
     lastEye = value;
     if (!active || !line) return;
-    if (audible) deferredEyeCue = line;
-    else void announceEye(line);
+    if (value === 'open') {
+      reset(false);
+      const token = generation;
+      void Promise.resolve(speech.cancel()).then(() => {
+        if (active && phase === 'open' && generation === token) void announceEye(line);
+      });
+    } else void announceEye(line);
   }
   async function announceEye(line) {
     const marker = {};
@@ -556,15 +561,10 @@ export function mountSimple(panel, core, speech) {
         const recovered = new Map([[keyOf(rawText),rawText], ...(pending?.lines ?? [])]);
         items.set(item.id,{...item,...pending,lines:recovered,continuing:item.continuing});
       }
-      if (audible) note(item.title+(completion === 'ended'?' · 朗读已结束':' · 朗读中止或输出异常'));
+      if (audible && phaseIs(token)) note(item.title+(completion === 'ended'?' · 朗读已结束':' · 朗读中止或输出异常'));
     } catch (error) { if (phaseIs(token)) note('播报失败 · '+error); }
     finally {
       speaking = audible = false;
-      if (active && deferredEyeCue) {
-        const line = deferredEyeCue;
-        deferredEyeCue = undefined;
-        void announceEye(line);
-      }
       health();
       void play(generation);
     }
@@ -622,7 +622,7 @@ export function mountSimple(panel, core, speech) {
     nextScan = performance.now() + TICK;
     try {
       await windows();
-      if (!active || phase !== 'closed') return;
+      if (!active || phase !== 'closed' || mutedRound) return;
       const token = generation;
       firstContext ??= pickContext();
       if (!firstContext && !firstReadSent && performance.now()-closedEntered > 700) {
@@ -669,7 +669,8 @@ export function mountSimple(panel, core, speech) {
   async function stop() {
     active = false;
     session++;
-    lastEye = openAt = lastClock = deferredEyeCue = undefined;
+    lastEye = openAt = lastClock = undefined;
+    mutedRound = false;
     readiness = '';
     nextScan = 0;
     closedAt = undefined;
@@ -778,7 +779,15 @@ export function mountSimple(panel, core, speech) {
   $('defaults').onclick = () => { fillConfig(defaults); config.requestSubmit(); };
   $('state').textContent = PHASE.idle;
   if (!core) $('start').disabled = $('device').disabled = true;
-  return {observeEyes, open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && (phase === 'closed' || audible || !!announcement || performance.now() < cueUntil), running:()=>active || starting, clock:()=>{
+  return {observeEyes, stopReading:() => {
+    mutedRound = phase === 'closed';
+    announcement = undefined;
+    cueUntil = 0;
+    reset(false);
+    if (mutedRound) void core.invoke('simple_frames',{windows:[]}).catch(() => {});
+    note('已急停朗读');
+    return speech.cancel(true);
+  }, open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && (phase === 'closed' || audible || !!announcement || performance.now() < cueUntil), running:()=>active || starting, clock:()=>{
     if (!active) return;
     const now = performance.now();
     if (lastClock !== undefined && now-lastClock > 1600) note('后台调度间隔 '+Math.round(now-lastClock)+' ms');

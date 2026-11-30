@@ -36,9 +36,9 @@ const probes = [
 
 app.innerHTML = [
   '<header><div class="brand"><div class="mark" aria-hidden="true">◉</div><div><h1>EyeScheduler</h1><p>Windows 视觉调度实验台</p></div></div>',
-  '<div class="header-actions"><div class="seg" aria-label="工作模式"><button data-mode="true" aria-pressed="true">场景演示</button><button data-mode="false" aria-pressed="false">实时桌面</button></div><button id="pin" class="outline pin" role="switch" aria-checked="false" aria-label="主面板置顶"><span aria-hidden="true"></span>置顶</button><button id="wake" class="outline">立即接管</button></div></header>',
+  '<div class="header-actions"><div class="seg" aria-label="工作模式"><button data-mode="true" aria-pressed="true">场景演示</button><button data-mode="false" aria-pressed="false">实时桌面</button></div><button id="pin" class="outline pin" role="switch" aria-checked="false" aria-label="主面板置顶"><span aria-hidden="true"></span>置顶</button><button id="speech-stop-now" class="outline">急停朗读</button><button id="wake" class="outline">立即接管</button></div></header>',
   '<div class="workspace"><nav id="navigation" aria-label="功能导航"><button data-page="scheduler">视觉调度</button><button data-page="api">接口实测</button><button data-page="vision">画面与模型</button><button data-page="events">系统事件</button><button data-page="voice">语音设置</button></nav><section id="workspace-content"><div id="global-delay" class="delay" hidden><label>执行前延迟 <input id="probe-delay" type="number" min="0" max="60" step="1" value="3"> 秒</label><button id="probe-cancel" disabled>取消</button><span id="probe-countdown" role="status"></span></div>',
-  '<section id="voice-page" class="panel" hidden><div class="section-heading"><div><h2>语音设置</h2><p>桌面朗读、自动播报与试听</p></div></div><div class="voice-fields"><label>引擎 <select id="voice-engine"><option value="system">Windows 系统 TTS</option><option value="kokoro">本地 Kokoro</option></select></label><label id="voice-role">角色 <select id="voice-id"><option value="3">中文女声 01</option><option value="4">中文女声 02</option><option value="5">中文女声 03</option></select></label><label>语速 <input id="voice-speed" type="number" min="0.75" max="4" step="0.05" value="1"></label><label>音量 <input id="voice-volume" type="range" min="0" max="100" value="65"></label><label><input id="voice-enabled" type="checkbox"> 自动播报</label><label><input id="voice-approval" type="checkbox" checked> 等待确认</label><label><input id="voice-done" type="checkbox" checked> 任务完成</label><label><input id="voice-timeout" type="checkbox"> 休息超时</label><label><input id="voice-candidate" type="checkbox"> 确认等待</label><label><input id="voice-mode" type="checkbox"> 模式切换</label><label><input id="voice-rest" type="checkbox"> 进入休息</label><label><input id="voice-dialog" type="checkbox"> 系统对话框</label><label><input id="voice-input" type="checkbox"> 键鼠活动</label><label><input id="voice-window" type="checkbox"> 窗口切换</label><label><input id="voice-manual" type="checkbox"> 手动接管</label><label><input id="voice-unknown" type="checkbox"> 阅读或未知状态</label><label><input id="voice-hotspot" type="checkbox"> 热点识别完成</label></div><label for="voice-text">试听文本</label><textarea id="voice-text" maxlength="100">嘿，任务完成啦！现在可以回来看看结果。</textarea><div class="actions"><button id="voice-preview">合成并试听</button><button id="voice-stop">停止</button></div><p id="voice-status" role="status"></p></section><p id="speech-notice" role="status"></p><div id="lab-page">',
+  '<section id="voice-page" class="panel" hidden><div class="section-heading"><div><h2>语音设置</h2><p>桌面朗读、自动播报与试听</p></div></div><div class="voice-fields"><label>引擎 <select id="voice-engine"><option value="system">Windows 系统 TTS</option><option value="kokoro">本地 Kokoro</option></select></label><label id="voice-system-role">系统音色 <select id="voice-system-id"><option value="yaoyao">瑶瑶 · 女声</option><option value="huihui">慧慧 · 女声</option></select></label><label id="voice-role">角色 <select id="voice-id"><option value="3">中文女声 01</option><option value="4">中文女声 02</option><option value="5">中文女声 03</option></select></label><label>语速 <input id="voice-speed" type="number" min="0.75" max="4" step="0.05" value="1"></label><label>音量 <input id="voice-volume" type="range" min="0" max="100" value="65"></label><label><input id="voice-enabled" type="checkbox"> 自动播报</label><label><input id="voice-approval" type="checkbox" checked> 等待确认</label><label><input id="voice-done" type="checkbox" checked> 任务完成</label><label><input id="voice-timeout" type="checkbox"> 休息超时</label><label><input id="voice-candidate" type="checkbox"> 确认等待</label><label><input id="voice-mode" type="checkbox"> 模式切换</label><label><input id="voice-rest" type="checkbox"> 进入休息</label><label><input id="voice-dialog" type="checkbox"> 系统对话框</label><label><input id="voice-input" type="checkbox"> 键鼠活动</label><label><input id="voice-window" type="checkbox"> 窗口切换</label><label><input id="voice-manual" type="checkbox"> 手动接管</label><label><input id="voice-unknown" type="checkbox"> 阅读或未知状态</label><label><input id="voice-hotspot" type="checkbox"> 热点识别完成</label></div><label for="voice-text">试听文本</label><textarea id="voice-text" maxlength="100">嘿，任务完成啦！现在可以回来看看结果。</textarea><div class="actions"><button id="voice-preview">合成并试听</button><button id="voice-stop">停止</button></div><p id="voice-status" role="status"></p></section><p id="speech-notice" role="status"></p><div id="lab-page">',
   '<section class="overview" id="scheduler-overview"><div class="hero" id="hero"><div class="hero-top"><span class="eyebrow">调度状态</span><span class="pill" id="active-mode">演示输入</span></div>',
   '<div class="hero-state"><div class="eye-icon" id="eye" aria-hidden="true"><i></i></div><div><h2 id="phase">正在连接</h2><p id="reason">等待 Rust 状态机</p></div></div>',
   '<div class="rail"><div id="fill"></div></div><div class="rail-note"><span id="phase-note">连接本机运行时</span><span id="phase-time">—</span></div></div>',
@@ -78,7 +78,7 @@ simplePanel.id = 'simple-panel';
 simplePanel.className = 'panel module-panel';
 simplePanel.hidden = true;
 $('#lab-page').prepend(simplePanel);
-const simple = mountSimple(simplePanel, core, {prepare:(text,warmUp)=>systemVoice() ? core.invoke('eye_cue_prepare') : synthesizeSpeech(text,warmUp), cue:(closed, mode)=>core.invoke('eye_cue',{closed, mode, ...voiceOutput()}), stop:() => stopSpeech(false), play:playSimpleSpeech});
+const simple = mountSimple(simplePanel, core, {prepare:(text,warmUp)=>systemVoice() ? core.invoke('eye_cue_prepare') : synthesizeSpeech(text,warmUp), cue:(closed, mode)=>core.invoke('eye_cue',{closed, mode, ...voiceOutput()}), stop:() => stopSpeech(false), cancel:cancelSpeech, play:playSimpleSpeech});
 const moduleNav = document.createElement('div');
 moduleNav.className = 'module-nav';
 moduleNav.setAttribute('role', 'group');
@@ -295,7 +295,7 @@ let speechTimer;
 let audio;
 let speechBusy = false;
 let speechGeneration = 0;
-const preferences = ['voice-engine','voice-id','voice-speed','voice-volume','voice-enabled','voice-approval','voice-done','voice-timeout','voice-candidate','voice-mode','voice-rest','voice-dialog','voice-input','voice-window','voice-manual','voice-unknown','voice-hotspot','probe-delay'];
+const preferences = ['voice-engine','voice-system-id','voice-id','voice-speed','voice-volume','voice-enabled','voice-approval','voice-done','voice-timeout','voice-candidate','voice-mode','voice-rest','voice-dialog','voice-input','voice-window','voice-manual','voice-unknown','voice-hotspot','probe-delay'];
 for (const id of preferences) {
   const control = $('#' + id);
   const property = control.type === 'checkbox' ? 'checked' : 'value';
@@ -307,10 +307,11 @@ for (const id of preferences) {
 }
 function systemVoice() { return $('#voice-engine').value === 'system'; }
 function voiceOutput() {
-  return {volume:Number($('#voice-volume').value), speed:$('#voice-speed').valueAsNumber || 1};
+  return {volume:Number($('#voice-volume').value), speed:$('#voice-speed').valueAsNumber || 1,systemVoice:$('#voice-system-id').value};
 }
 function syncVoiceEngine() {
-  $('#voice-id').disabled = systemVoice();
+  $('#voice-role').hidden = systemVoice();
+  $('#voice-system-role').hidden = !systemVoice();
   if (core && systemVoice()) void core.invoke('eye_cue_prepare').catch(() => {});
 }
 $('#voice-engine').addEventListener('change', syncVoiceEngine);
@@ -434,9 +435,12 @@ function stopSpeech(report = true) {
   speechBusy = false;
   audio?.pause();
   if (report) {
-    if (core) void core.invoke('stop_system_speech').catch(() => {});
     put('#voice-status', '已停止播放');
   }
+}
+function cancelSpeech(report = false) {
+  stopSpeech(report);
+  return core?.invoke('stop_system_speech').catch(() => {});
 }
 function scheduleSpeech(text) {
   if (simple.busy()) return;
@@ -566,7 +570,7 @@ if (core && event) {
         if (!eventsPaused && snapshot) paintEvents(snapshot);
       }
       if (button.id === 'voice-preview') await speak($('#voice-text').value);
-      if (button.id === 'voice-stop') stopSpeech();
+      if (button.id === 'voice-stop' || button.id === 'speech-stop-now') await simple.stopReading();
       if (button.id === 'probe-cancel') cancelProbe();
       if (button.id === 'uia-sample-button') put('#uia-self-result', '测试按钮已触发');
     } catch (error) {

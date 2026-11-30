@@ -13,9 +13,50 @@ use std::{
 };
 use tauri::Manager;
 
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemVoice {
+    #[default]
+    Yaoyao,
+    Huihui,
+}
+
+impl SystemVoice {
+    unsafe fn select(
+        self,
+        voice: &windows::Win32::Media::Speech::ISpeechVoice,
+    ) -> windows::core::Result<()> {
+        use windows::{
+            core::BSTR,
+            Win32::{
+                Media::Speech::{ISpeechObjectToken, SpObjectToken},
+                System::Com::*,
+            },
+        };
+        let suffix = match self {
+            Self::Yaoyao => "Yaoyao",
+            Self::Huihui => "Huihui",
+        };
+        let token: ISpeechObjectToken =
+            CoCreateInstance(&SpObjectToken, None, CLSCTX_INPROC_SERVER)?;
+        let path = format!(
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens\MSTTS_V110_zhCN_{suffix}M"
+        );
+        token.SetId(&BSTR::from(path), &BSTR::default(), false.into())?;
+        voice.putref_Voice(&token)
+    }
+}
+
 enum CueRequest {
-    Eye(bool, u8, i32),
-    Screen(String, u8, i32, u64, mpsc::Sender<Result<bool, String>>),
+    Eye(bool, u8, i32, SystemVoice, u64),
+    Screen(
+        String,
+        u8,
+        i32,
+        SystemVoice,
+        u64,
+        mpsc::Sender<Result<bool, String>>,
+    ),
 }
 static SYSTEM_SPEECH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -34,6 +75,7 @@ fn queue_system_speech(
     text: String,
     volume: u8,
     speed: Option<f64>,
+    system_voice: Option<SystemVoice>,
 ) -> Result<mpsc::Receiver<Result<bool, String>>, String> {
     eye_cue_prepare();
     let (done, completion) = mpsc::channel();
@@ -45,6 +87,7 @@ fn queue_system_speech(
             text.chars().take(100).collect(),
             volume,
             system_rate(speed),
+            system_voice.unwrap_or_default(),
             generation,
             done,
         ))
@@ -53,11 +96,16 @@ fn queue_system_speech(
 }
 
 #[tauri::command]
-pub async fn speak_system(text: String, volume: u8, speed: Option<f64>) -> Result<bool, String> {
+pub async fn speak_system(
+    text: String,
+    volume: u8,
+    speed: Option<f64>,
+    system_voice: Option<SystemVoice>,
+) -> Result<bool, String> {
     if text.trim().is_empty() || volume == 0 {
         return Ok(true);
     }
-    let completion = queue_system_speech(text, volume, speed)?;
+    let completion = queue_system_speech(text, volume, speed, system_voice)?;
     tauri::async_runtime::spawn_blocking(move || {
         completion
             .recv()
@@ -85,6 +133,7 @@ pub fn eye_cue(
     mode: String,
     volume: u8,
     speed: Option<f64>,
+    system_voice: Option<SystemVoice>,
 ) -> Result<String, String> {
     if volume == 0 {
         return Ok("已静音".into());
@@ -97,7 +146,13 @@ pub fn eye_cue(
         if EYE_CUE_READY.load(Ordering::Acquire)
             && EYE_CUE_WORKER.get().is_some_and(|worker| {
                 worker
-                    .send(CueRequest::Eye(closed, volume, system_rate(speed)))
+                    .send(CueRequest::Eye(
+                        closed,
+                        volume,
+                        system_rate(speed),
+                        system_voice.unwrap_or_default(),
+                        SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire),
+                    ))
                     .is_ok()
             })
         {
@@ -149,31 +204,51 @@ fn system_cue_worker(receiver: mpsc::Receiver<CueRequest>) {
                 .Item(0)
                 .ok()
         });
-        if let Some(token) = token {
-            let _ = voice.putref_Voice(&token);
+        if let Some(token) = &token {
+            let _ = voice.putref_Voice(token);
         }
+        let default_voice = SystemVoice::default();
+        let mut selected = default_voice
+            .select(&voice)
+            .is_ok()
+            .then_some(default_voice);
         if voice.SetVolume(0).is_ok() {
             let _ = voice.Speak(&BSTR::from("就绪"), SVSFDefault);
         }
         EYE_CUE_READY.store(true, Ordering::Release);
         while let Ok(request) = receiver.recv() {
-            let (text, volume, rate, cue, generation, completion) = match request {
-                CueRequest::Eye(closed, volume, rate) => (
+            let (text, volume, rate, requested, cue, generation, completion) = match request {
+                CueRequest::Eye(closed, volume, rate, requested, generation) => (
                     if closed { "闭眼了" } else { "睁眼了" }.to_string(),
                     volume,
                     rate,
+                    requested,
                     Some(closed),
-                    SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire),
+                    generation,
                     None,
                 ),
-                CueRequest::Screen(text, volume, rate, generation, done) => {
-                    (text, volume, rate, None, generation, Some(done))
+                CueRequest::Screen(text, volume, rate, requested, generation, done) => {
+                    (text, volume, rate, requested, None, generation, Some(done))
                 }
             };
             let result: Result<bool, String> = (|| {
                 let canceled = || SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire) != generation;
                 if canceled() {
                     return Ok(false);
+                }
+                if selected != Some(requested) {
+                    match requested.select(&voice) {
+                        Ok(()) => selected = Some(requested),
+                        Err(_) if requested == default_voice => {
+                            if let Some(token) = &token {
+                                voice
+                                    .putref_Voice(token)
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            selected = Some(requested);
+                        }
+                        Err(error) => return Err(format!("Windows voice unavailable: {error}")),
+                    }
                 }
                 voice
                     .SetVolume(i32::from(volume.min(100)))
@@ -517,32 +592,47 @@ fn root() -> Result<PathBuf, String> {
 #[cfg(test)]
 #[test]
 #[ignore = "uses the real Windows audio endpoint and installed Mandarin SAPI voice"]
-fn system_screen_audio_drains_after_reopening() {
+fn system_screen_audio_interrupts_and_accepts_new_speech() {
     let until = std::time::Instant::now() + Duration::from_secs(8);
     eye_cue_prepare();
     while !EYE_CUE_READY.load(Ordering::Acquire) && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(EYE_CUE_READY.load(Ordering::Acquire));
-    assert!(eye_cue(true, "system".into(), 65, Some(1.1))
-        .unwrap()
-        .contains("已提交"));
     let reading = queue_system_speech(
-        "这是闭眼以后读取的桌面内容，当前短句应该完整播放。".into(),
+        "这是一段用于验证急停的测试文字。".repeat(6),
         65,
-        Some(1.1),
+        Some(1.0),
+        Some(SystemVoice::Yaoyao),
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(350));
-    assert!(eye_cue(false, "system".into(), 65, Some(1.1))
-        .unwrap()
-        .contains("已提交"));
-    assert!(
-        reading.try_recv().is_err(),
-        "reopening truncated the queued system speech"
-    );
-    assert!(reading
-        .recv_timeout(Duration::from_secs(12))
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(matches!(reading.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let interrupted = std::time::Instant::now();
+    stop_system_speech();
+    assert!(!reading
+        .recv_timeout(Duration::from_millis(500))
         .unwrap()
         .unwrap());
+    println!(
+        "SAPI cancellation acknowledged after {:?}",
+        interrupted.elapsed()
+    );
+    assert!(eye_cue(
+        false,
+        "system".into(),
+        65,
+        Some(1.1),
+        Some(SystemVoice::Yaoyao)
+    )
+    .unwrap()
+    .contains("已提交"));
+    let next = queue_system_speech(
+        "后续语音可以正常播放。".into(),
+        65,
+        Some(1.1),
+        Some(SystemVoice::Huihui),
+    )
+    .unwrap();
+    assert!(next.recv_timeout(Duration::from_secs(12)).unwrap().unwrap());
 }

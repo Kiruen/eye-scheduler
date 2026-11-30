@@ -51,7 +51,7 @@ test('click OCR ranks the text enclosing the pointer ahead of neighboring lines'
   assert.equal(distanceToBox(line,[12,26]),10);
 });
 
-test('opening or brief uncertainty never truncates a line that has started', () => {
+test('brief uncertainty leaves interruption to the confirmed eye transition', () => {
   assert.equal(stopOnEyeTransition('open',true),false);
   assert.equal(stopOnEyeTransition('unknown',true),false);
   assert.equal(stopOnEyeTransition('open',false),true);
