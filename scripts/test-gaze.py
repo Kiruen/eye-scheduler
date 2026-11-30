@@ -23,6 +23,13 @@ class EyeFallbackTests(unittest.TestCase):
             with self.subTest(left=left, right=right):
                 self.assertEqual(worker.landmark_eye_state(points(left, right), 640, 480), expected)
 
+    def test_adapts_to_personal_open_baseline_without_accepting_a_wink(self):
+        model = worker.Eyelids((.14,.23))
+        for _ in range(3):
+            self.assertEqual(model.classify(np.array([.30,.35]))[0], "open")
+        self.assertEqual(model.classify(np.array([.17,.20]), "open")[0], "closed")
+        self.assertEqual(model.classify(np.array([.17,.32]))[0], "unknown")
+
     def test_no_face_stays_unknown(self):
         self.assertEqual(worker.observe_eyes(None, None, None), ("unknown", None, "noFace"))
 

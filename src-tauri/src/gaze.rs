@@ -14,6 +14,8 @@ pub struct Snapshot {
     running: bool,
     eye_state: String,
     eye_source: Option<String>,
+    eye_ratios: Option<[f64; 2]>,
+    closed_limits: Option<[f64; 2]>,
     gaze_state: String,
     current_ms: u64,
     total_ms: u64,
@@ -30,6 +32,8 @@ impl Default for Snapshot {
             running: false,
             eye_state: "unknown".into(),
             eye_source: None,
+            eye_ratios: None,
+            closed_limits: None,
             gaze_state: "unknown".into(),
             current_ms: 0,
             total_ms: 0,
@@ -46,6 +50,8 @@ impl Snapshot {
     fn clear_observation(&mut self) {
         self.eye_state = "unknown".into();
         self.eye_source = None;
+        self.eye_ratios = None;
+        self.closed_limits = None;
         self.gaze_state = "unknown".into();
         self.current_ms = 0;
         self.confidence = None;

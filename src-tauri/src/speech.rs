@@ -13,6 +13,133 @@ use std::{
 };
 use tauri::Manager;
 
+type CueRequest = (bool, u8);
+static EYE_CUE_WORKER: std::sync::OnceLock<mpsc::Sender<CueRequest>> = std::sync::OnceLock::new();
+static EYE_CUE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn eye_cue_prepare() {
+    EYE_CUE_WORKER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || system_cue_worker(receiver));
+        sender
+    });
+}
+
+#[tauri::command]
+pub fn eye_cue(closed: bool, mode: String, volume: u8) -> Result<String, String> {
+    if volume == 0 {
+        return Ok("已静音".into());
+    }
+    if !matches!(mode.as_str(), "system" | "native") {
+        return Err("未知状态提示方式".into());
+    }
+    if mode == "system" {
+        eye_cue_prepare();
+        if EYE_CUE_READY.load(Ordering::Acquire)
+            && EYE_CUE_WORKER
+                .get()
+                .is_some_and(|worker| worker.send((closed, volume)).is_ok())
+        {
+            return Ok("Windows 系统 TTS 已提交".into());
+        }
+    }
+    native_eye_tone(closed)?;
+    Ok(if mode == "system" {
+        "系统中文语音未就绪，已触发原生提示音"
+    } else {
+        "已触发原生提示音"
+    }
+    .into())
+}
+
+fn system_cue_worker(receiver: mpsc::Receiver<CueRequest>) {
+    use windows::{
+        core::BSTR,
+        Win32::{
+            Media::Speech::{
+                ISpeechVoice, SVSFDefault, SVSFPurgeBeforeSpeak, SVSFlagsAsync, SpVoice,
+                SpeechVoiceSpeakFlags,
+            },
+            System::Com::*,
+        },
+    };
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return;
+        }
+        let _com = Com;
+        let Ok(voice): windows::core::Result<ISpeechVoice> =
+            CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)
+        else {
+            return;
+        };
+        let token = ["804", "404", "1004"].iter().find_map(|language| {
+            voice
+                .GetVoices(
+                    &BSTR::from(format!("Language={language}")),
+                    &BSTR::default(),
+                )
+                .ok()?
+                .Item(0)
+                .ok()
+        });
+        let Some(token) = token else {
+            return;
+        };
+        if voice.putref_Voice(&token).is_err() {
+            return;
+        }
+        if voice.SetVolume(0).is_ok() {
+            let _ = voice.Speak(&BSTR::from("就绪"), SVSFDefault);
+        }
+        EYE_CUE_READY.store(true, Ordering::Release);
+        let flags = SpeechVoiceSpeakFlags(SVSFlagsAsync.0 | SVSFPurgeBeforeSpeak.0);
+        while let Ok(first) = receiver.recv() {
+            let (closed, volume) = receiver.try_iter().last().unwrap_or(first);
+            if voice.SetVolume(i32::from(volume.min(100))).is_err()
+                || voice
+                    .Speak(&BSTR::from(if closed { "闭眼了" } else { "睁眼了" }), flags)
+                    .is_err()
+            {
+                let _ = native_eye_tone(closed);
+            }
+        }
+        EYE_CUE_READY.store(false, Ordering::Release);
+    }
+}
+
+fn native_eye_tone(closed: bool) -> Result<(), String> {
+    use windows::{
+        core::PCWSTR,
+        Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
+    };
+    let cue: &[u8] = if closed {
+        include_bytes!("eye-closed.wav")
+    } else {
+        include_bytes!("eye-open.wav")
+    };
+    if unsafe {
+        PlaySoundW(
+            PCWSTR(cue.as_ptr().cast()),
+            None,
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        )
+    }
+    .as_bool()
+    {
+        Ok(())
+    } else {
+        Err("Windows 原生音频播放失败".into())
+    }
+}
+
 static SYNTHESIS: Mutex<Option<SpeechWorker>> = Mutex::new(None);
 static FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const MAX_CACHED_AUDIO: usize = 256;

@@ -78,23 +78,42 @@ class EyeDetector:
 EYE_IDS = [(33, 133, 160, 144, 158, 153), (362, 263, 385, 380, 387, 373)]
 
 
-def landmark_eye_state(points, width, height, thresholds=(0.14, 0.23)):
-    closed_max, open_min = thresholds
+def eyelid_ratios(points, width, height):
     widths, ratios = [], []
     for indices in EYE_IDS:
         a, b, c, d, e, f = points[list(indices)] * [width, height]
         horizontal = np.linalg.norm(a - b)
         if not np.isfinite(horizontal) or horizontal < 12:
-            return "unknown"
+            return None
         widths.append(horizontal)
         ratios.append((np.linalg.norm(c - d) + np.linalg.norm(e - f)) / (2 * horizontal))
     if not np.isfinite(ratios).all() or min(widths) < 0.60 * max(widths):
-        return "unknown"
-    if min(ratios) >= open_min and max(ratios) <= 0.55:
-        return "open"
-    if min(ratios) >= 0.02 and max(ratios) <= closed_max:
-        return "closed"
-    return "unknown"
+        return None
+    return np.asarray(ratios)
+
+
+class Eyelids:
+    def __init__(self, thresholds):
+        self.closed_max, self.open_min = thresholds
+        self.open_samples = []
+
+    def classify(self, ratios, yolo="unknown"):
+        limit = np.full(2, self.closed_max)
+        if len(self.open_samples) >= 3:
+            baseline = np.median(self.open_samples, axis=0)
+            limit = np.maximum(limit, np.minimum(baseline * 0.68, 0.24))
+        if ratios is None:
+            return yolo, limit
+        if np.all(ratios >= 0.015) and np.all(ratios <= limit):
+            return "closed", limit
+        if np.all(ratios >= self.open_min) and np.all(ratios <= 0.55) and yolo != "closed":
+            self.open_samples = (self.open_samples + [ratios])[-21:]
+            return "open", limit
+        return yolo, limit
+
+
+def landmark_eye_state(points, width, height, thresholds=(0.14, 0.23)):
+    return Eyelids(thresholds).classify(eyelid_ratios(points, width, height))[0]
 
 
 def observe_eyes(detector, frame, points, thresholds=(0.14, 0.23)):
@@ -216,6 +235,7 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
     mesh.reset()
     detector.confidence = confidence
     state = GazeSession()
+    eyelids = Eyelids(lid_thresholds)
     camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
     if not camera.isOpened() and not directshow_only:
         camera.release()
@@ -247,7 +267,13 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
             points = None
             if result.multi_face_landmarks:
                 points = np.asarray([(p.x, p.y) for p in result.multi_face_landmarks[0].landmark])
-            eye, confidence, source = observe_eyes(detector, frame, points, lid_thresholds)
+            ratios = eyelid_ratios(points, frame.shape[1], frame.shape[0]) if points is not None else None
+            yolo, confidence = detector.observe(frame, points) if points is not None else ("unknown", None)
+            eye, limit = eyelids.classify(ratios, yolo)
+            source = "noFace" if points is None else ("yolo" if eye == yolo and eye != "unknown" else
+                     "landmarks" if eye != "unknown" else "uncertain")
+            if source != "yolo":
+                confidence = None
             if eye == "open":
                 # Scale the axes consistently for non-square camera frames.
                 features = gaze_features(points * [frame.shape[1] / frame.shape[0], 1])
@@ -257,7 +283,8 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
             if preview and begin - last_preview >= 0.45:
                 snapshot["previewJpeg"] = encode_preview(frame, points)
                 last_preview = begin
-            send(dict(snapshot, eyeSource=source, error=calibration_error))
+            send(dict(snapshot, eyeSource=source, eyeRatios=ratios.tolist() if ratios is not None else None,
+                      closedLimits=limit.tolist(), error=calibration_error))
             time.sleep(max(0.0, 1 / sample_hz - (time.monotonic() - begin)))
     finally:
         camera.release()

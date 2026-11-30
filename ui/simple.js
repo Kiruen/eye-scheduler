@@ -97,8 +97,8 @@ export function mountSimple(panel, core, speech) {
     '<label>YOLO 置信度 <input name="confidence" type="number" min=".25" max=".95" step=".01" required></label>' +
     '<label>闭眼比例上限 <input name="closedMax" type="number" min=".04" max=".22" step=".01" required></label>' +
     '<label>睁眼比例下限 <input name="openMin" type="number" min=".15" max=".38" step=".01" required></label>' +
-    '<label>闭眼确认 (ms) <input name="confirmMs" type="number" min="0" max="2000" step="10" required></label>' +
-    '<button id="simple-apply" type="submit">保存并应用</button><button id="simple-defaults" type="button">恢复默认</button><output id="simple-config-note"></output></form></details>' +
+    '<label>状态提示 <select id="simple-cue"><option value="system">Windows 系统 TTS</option><option value="native">原生提示音</option></select></label><label>闭眼确认 (ms) <input name="confirmMs" type="number" min="0" max="2000" step="10" required></label>' +
+    '<button id="simple-apply" type="submit">保存并应用</button><button id="simple-test-cue" type="button">试听提示</button><button id="simple-defaults" type="button">恢复默认</button><output id="simple-config-note"></output></form></details>' +
     '<div class="overview"><div><h3>摄像头 · YOLO</h3><img id="simple-camera" alt="摄像头预览" hidden><p id="simple-eye"></p></div>' +
     '<div><h3>最新变化与 OCR 区域</h3><canvas id="simple-heat" width="120" height="68"></canvas><p id="simple-region"></p></div></div>' +
     '<details open><summary>监控窗口 <span id="simple-window-count"></span></summary><p>自动纳入可捕获的普通窗口，包括后台窗口。</p><div id="simple-windows"></div></details>' +
@@ -127,8 +127,10 @@ export function mountSimple(panel, core, speech) {
   let modelInFlight = false, eyePolling = false, scanning = false, nextScan = 0;
   const lastVisual = new Map();
   let readiness = '';
+  let cueUntil = 0;
   let lastEye, announcement;
-  const cues = new Map();
+  $('cue').value = localStorage.getItem('eyescheduler-eye-cue') === 'native' ? 'native' : 'system';
+  $('cue').onchange = () => localStorage.setItem('eyescheduler-eye-cue', $('cue').value);
   const phaseIs = token => active && phase === 'closed' && generation === token;
   const note = message => {
     const item = document.createElement('li');
@@ -160,10 +162,13 @@ export function mountSimple(panel, core, speech) {
   }
   async function announceEye(line) {
     const marker = {};
+    speech.stop();
     announcement = marker;
+    cueUntil = performance.now() + 850;
     const valid = () => active && announcement === marker;
     try {
-      await speech.play(line, () => note('播报 · '+line), valid, cues.get(line));
+      const result = await speech.cue(line === '闭眼了', $('cue').value);
+      if (valid()) note('状态提示 · '+line+' · '+result);
     } catch (error) {
       if (valid()) note('状态提示音播放失败 · '+error);
     } finally {
@@ -287,7 +292,14 @@ export function mountSimple(panel, core, speech) {
     }
     while (remembered.size > 200) remembered.delete(remembered.keys().next().value);
     seen.set(job.id,remembered);
-    if (item.lines.size) items.set(job.id,item);
+    if (!item.lines.size) return;
+    items.set(job.id,item);
+    if ($('summary').checked && !modelInFlight) {
+      const raw = clip([...item.lines.values()].join('。'),28);
+      void modelDeadline(() => model.summarize('用不超过20个中文字概述：'+raw,modelSettings()),750).then(result => {
+        if (result?.summary && items.get(item.id) === item) item.summary = {raw,text:clip(result.summary,30)};
+      });
+    }
   }
   async function analyze(token, settings) {
     if (analyzing || batch || !phaseIs(token) || !jobs.size) return;
@@ -311,10 +323,17 @@ export function mountSimple(panel, core, speech) {
       if (fresh.length) enqueue(job,fresh);
       else if (!lines.length && job.area >= 85 && performance.now() - (lastVisual.get(job.id) ?? -Infinity) > 10000) {
         lastVisual.set(job.id,performance.now());
-        const review = $('visual').checked
-          ? await modelDeadline(() => model.analyzeScreen(job.image, modelSettings()), 900)
-          : null;
-        if (phaseIs(token) && monitored.has(job.id)) enqueue(job,[review?.summary ?? '画面发生变化，未识别到新增文字']);
+        const message = '画面发生变化，未识别到新增文字';
+        const key = keyOf(message);
+        enqueue(job,[message]);
+        const pending = items.get(job.id);
+        if (pending?.lines.has(key) && $('visual').checked && !modelInFlight) {
+          void modelDeadline(() => model.analyzeScreen(job.image, modelSettings()), 900).then(review => {
+            if (phaseIs(token) && review?.summary && items.get(job.id) === pending && pending.lines.has(key)) {
+              pending.lines.set(key,clip(review.summary,35));
+            }
+          });
+        }
       }
       if (phaseIs(token)) note(job.title+' · '+(fresh.length?fresh.length+' 行新增':'无新增文字')+' · OCR 流程 '+Math.round(performance.now()-started)+' ms');
     } catch (error) { if (phaseIs(token)) note(job.title+' · 识别失败 '+error); }
@@ -338,7 +357,7 @@ export function mountSimple(panel, core, speech) {
     finally { clearTimeout(timer); }
   }
   async function play(token) {
-    if (speaking || announcement || !phaseIs(token) || !items.size) return;
+    if (speaking || announcement || performance.now() < cueUntil || !phaseIs(token) || !items.size) return;
     const item = choose(items.values());
     items.delete(item.id);
     speaking = true;
@@ -359,11 +378,7 @@ export function mountSimple(panel, core, speech) {
         item.eligibleAt = performance.now();
         items.set(item.id,item);
       }
-      let text = rawText;
-      if ($('summary').checked) {
-        const result = await modelDeadline(() => model.summarize('用不超过20个中文字概述：'+rawText,modelSettings()),750);
-        if (result?.summary) text = clip(result.summary,30);
-      }
+      const text = item.summary?.raw === rawText ? item.summary.text : rawText;
       if (!phaseIs(token) || !monitored.has(item.id)) return;
       await speech.play(clip(item.title,12)+'。'+text, () => {
         note(item.title+' · 开始播放 · 检测至播放 '+Math.round(performance.now()-item.at)+' ms');
@@ -388,7 +403,9 @@ export function mountSimple(panel, core, speech) {
       }
       const eyeLabel = {open:'睁眼', closed:'闭眼'}[report.eyeState] ?? '状态未知';
       const sourceLabel = {yolo:'YOLO', landmarks:'眼睑关键点', noFace:'未检测到人脸', uncertain:'双眼证据不足'}[report.eyeSource];
-      $('eye').textContent = [eyeLabel, sourceLabel, report.confidence == null ? null : Math.round(report.confidence*100)+'%'].filter(Boolean).join(' · ');
+      $('eye').textContent = [eyeLabel, sourceLabel, report.confidence == null ? null : Math.round(report.confidence*100)+'%',
+        report.eyeRatios && '双眼 '+report.eyeRatios.map(n=>n.toFixed(2)).join(' / '),
+        report.closedLimits && '闭眼阈值 '+report.closedLimits.map(n=>n.toFixed(2)).join(' / ')].filter(Boolean).join(' · ');
       if (report.error) reportError('camera',report.error);
       if (report.running && report.eyeState === 'closed') closedAt ??= performance.now();
       else closedAt = undefined;
@@ -437,7 +454,6 @@ export function mountSimple(panel, core, speech) {
     active = false;
     session++;
     lastEye = undefined;
-    cues.clear();
     readiness = '';
     nextScan = 0;
     closedAt = undefined;
@@ -466,6 +482,7 @@ export function mountSimple(panel, core, speech) {
     starting = true;
     $('start').disabled = $('device').disabled = true;
     try {
+      void core.invoke('eye_cue_prepare').catch(()=>{});
       await windows();
       const settings = localSettings('eyescheduler-gaze-settings');
       const cameraId = await detectDevices();
@@ -480,17 +497,13 @@ export function mountSimple(panel, core, speech) {
       readiness = '模型预热中';
       health();
       const token = session;
-      const closedCue = speech.prepare('闭眼了', true).catch(() => null);
-      const openCue = closedCue.then(() => speech.prepare('睁眼了')).catch(() => null);
-      cues.set('闭眼了', closedCue);
-      cues.set('睁眼了', openCue);
       void Promise.allSettled([
         core.invoke('ocr_run',{source:'fixture',settings:localSettings('eye-scheduler.ocr-settings')}),
-        Promise.all([closedCue, openCue]),
+        speech.prepare('桌面监控已就绪。', true),
       ]).then(([ocr, voice]) => {
         if (!active || token !== session) return;
         const ocrReady = ocr.status === 'fulfilled' && !ocr.value.note;
-        readiness = (ocrReady?'OCR 已预热':'OCR 预热失败') + ' · ' + (voice.status === 'fulfilled' && voice.value.every(Boolean)?'TTS 已预热':'TTS 预热失败');
+        readiness = (ocrReady?'OCR 已预热':'OCR 预热失败') + ' · ' + (voice.status === 'fulfilled'?'桌面朗读已预热':'桌面朗读预热失败');
         note(readiness);
         health();
       });
@@ -535,8 +548,15 @@ export function mountSimple(panel, core, speech) {
     try { await start(); }
     finally { $('apply').disabled = false; }
   };
+  $('test-cue').onclick = async () => {
+    const button = $('test-cue');
+    button.disabled = true;
+    try { $('config-note').textContent = await speech.cue(true, $('cue').value); }
+    catch (error) { $('config-note').textContent = String(error); }
+    finally { button.disabled = false; }
+  };
   $('defaults').onclick = () => { fillConfig(defaults); config.requestSubmit(); };
   $('state').textContent = PHASE.idle;
   if (!core) $('start').disabled = $('device').disabled = true;
-  return {open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && (phase === 'closed' || !!announcement), running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); } }};
+  return {open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && (phase === 'closed' || !!announcement || performance.now() < cueUntil), running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); void play(generation); } }};
 }
