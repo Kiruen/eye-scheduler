@@ -132,7 +132,7 @@ function paint(state) {
   if (snapshot?.state !== 'resting' && state.state === 'resting' && $('#voice-enabled').checked && $('#voice-rest').checked) {
     scheduleSpeech('可以闭眼休息一下。');
   }
-  if (snapshot?.state === 'resting' && state.state !== 'resting') stopSpeech(false);
+  if (snapshot?.state === 'resting' && state.state !== 'resting' && !simple.running()) stopSpeech(false);
   paintClosedEyes(snapshot?.state, state.state);
   if (snapshot && state.lastWake?.id !== previousWake) {
     const reason = state.lastWake?.reason ?? '';

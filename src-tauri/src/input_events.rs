@@ -1,6 +1,10 @@
 use crate::Signal;
 use serde_json::{json, Value};
-use std::{cell::RefCell, sync::mpsc::Sender, time::Instant};
+use std::{
+    cell::RefCell,
+    sync::{mpsc::Sender, Mutex},
+    time::Instant,
+};
 use windows::{
     core::w,
     Win32::{
@@ -9,6 +13,12 @@ use windows::{
         UI::{Input::KeyboardAndMouse::*, Input::*, WindowsAndMessaging::*},
     },
 };
+
+static POINTER_CLICK: Mutex<Option<(u64, i32, i32)>> = Mutex::new(None);
+
+pub fn latest_click() -> Option<(u64, i32, i32)> {
+    POINTER_CLICK.lock().ok().and_then(|value| *value)
+}
 
 thread_local! {
     static SINK: RefCell<Option<(Sender<Signal>, [Option<Instant>; 3])>> = const { RefCell::new(None) };
@@ -40,6 +50,13 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 {
+        if matches!(wp.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP) {
+            let pointer = &*(lp.0 as *const MSLLHOOKSTRUCT);
+            if let Ok(mut click) = POINTER_CLICK.try_lock() {
+                let id = click.map_or(1, |item| item.0 + 1);
+                *click = Some((id, pointer.pt.x, pointer.pt.y));
+            }
+        }
         event(1, "LOW_MOUSE", "低级鼠标活动", json!({"message": wp.0}));
     }
     CallNextHookEx(None, code, wp, lp)

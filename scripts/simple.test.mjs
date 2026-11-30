@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {choose, changedRegion, changedRegions, novelLines, eyeAnnouncement} from '../ui/simple.js';
+import {choose, changedRegion, changedRegions, distanceToBox, novelLines, eyeAnnouncement} from '../ui/simple.js';
 
 test('mouse relevance prioritizes the conversation region over larger sidebar changes', () => {
   const before = new Uint8ClampedArray(120 * 68 * 4);
@@ -43,4 +43,10 @@ test('keeps separate hotspots in the same window', () => {
     for(let y=16;y<24;y++) for(let x=start;x<start+8;x++) after[(y*120+x)*4]=100;
   }
   assert.equal(changedRegions(before,after,{x:10,y:20},24).length,2);
+});
+
+test('click OCR ranks the text enclosing the pointer ahead of neighboring lines', () => {
+  const line = [[3,8],[40,8],[40,16],[3,16]];
+  assert.equal(distanceToBox(line,[12,12]),0);
+  assert.equal(distanceToBox(line,[12,26]),10);
 });
