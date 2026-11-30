@@ -172,9 +172,17 @@ pub async fn gaze_start(
     sample_hz: Option<u8>,
     preview: Option<bool>,
     camera_id: Option<String>,
+    lid_thresholds: Option<[f64; 2]>,
 ) -> Result<Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        start_camera(camera_index, confidence, sample_hz, preview, camera_id)
+        start_camera(
+            camera_index,
+            confidence,
+            sample_hz,
+            preview,
+            camera_id,
+            lid_thresholds,
+        )
     })
     .await
     .map_err(|error| error.to_string())?
@@ -186,7 +194,15 @@ fn start_camera(
     sample_hz: Option<u8>,
     preview: Option<bool>,
     camera_id: Option<String>,
+    lid_thresholds: Option<[f64; 2]>,
 ) -> Result<Snapshot, String> {
+    let [closed_max, open_min] = lid_thresholds.unwrap_or([0.14, 0.23]);
+    if !(0.04..=0.22).contains(&closed_max)
+        || !(0.15..=0.38).contains(&open_min)
+        || open_min - closed_max < 0.0299
+    {
+        return Err("睁眼下限须比闭眼上限至少高 0.03。".into());
+    }
     let confidence = confidence.unwrap_or(0.50);
     let sample_hz = sample_hz.unwrap_or(6);
     if !(0.25..=0.95).contains(&confidence) || !(2..=10).contains(&sample_hz) {
@@ -222,7 +238,8 @@ fn start_camera(
     }
     let request = serde_json::json!({
         "camera_index":index,"confidence":confidence,"sample_hz":sample_hz,
-        "preview":preview.unwrap_or(false),"directshow_only":directshow_only
+        "preview":preview.unwrap_or(false),"directshow_only":directshow_only,
+        "lid_thresholds":[closed_max,open_min]
     });
     if let Err(error) = writeln!(camera.input, "{request}") {
         tracker.camera = None;

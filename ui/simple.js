@@ -93,11 +93,25 @@ export function mountSimple(panel, core, speech) {
   panel.innerHTML = '<div class="section-heading"><div><h2>简化模式</h2><p>自动发现桌面窗口，闭眼时监控热点并排队播报。</p></div><output class="pill" id="simple-state"></output></div>' +
     '<div class="voice-fields"><button id="simple-start">启动摄像头与监控</button><button id="simple-stop" disabled>停止</button><label>摄像头 <select id="simple-device"><option value="">正在检测设备…</option></select></label>' +
     '<label><input type="checkbox" id="simple-summary"> 本地 LLM 摘要</label><label><input type="checkbox" id="simple-visual"> 本地视觉 LLM 分析无文字热点</label></div>' +
+    '<details><summary>检测参数</summary><form id="simple-config" class="voice-fields">' +
+    '<label>YOLO 置信度 <input name="confidence" type="number" min=".25" max=".95" step=".01" required></label>' +
+    '<label>闭眼比例上限 <input name="closedMax" type="number" min=".04" max=".22" step=".01" required></label>' +
+    '<label>睁眼比例下限 <input name="openMin" type="number" min=".15" max=".38" step=".01" required></label>' +
+    '<label>闭眼确认 (ms) <input name="confirmMs" type="number" min="0" max="2000" step="10" required></label>' +
+    '<button id="simple-apply" type="submit">保存并应用</button><button id="simple-defaults" type="button">恢复默认</button><output id="simple-config-note"></output></form></details>' +
     '<div class="overview"><div><h3>摄像头 · YOLO</h3><img id="simple-camera" alt="摄像头预览" hidden><p id="simple-eye"></p></div>' +
     '<div><h3>最新变化与 OCR 区域</h3><canvas id="simple-heat" width="120" height="68"></canvas><p id="simple-region"></p></div></div>' +
     '<details open><summary>监控窗口 <span id="simple-window-count"></span></summary><p>自动纳入可捕获的普通窗口，包括后台窗口。</p><div id="simple-windows"></div></details>' +
     '<p id="simple-health" role="status"></p><h3>信息流</h3><ol class="timeline" id="simple-log"></ol>';
   const $ = id => panel.querySelector('#simple-' + id);
+  const configKey = 'eyescheduler-simple-detection';
+  const defaults = {confidence:localSettings('eyescheduler-gaze-settings').confidence ?? .5, closedMax:.14, openMin:.23, confirmMs:250};
+  let detection = {...defaults, ...localSettings(configKey)};
+  const config = $('config');
+  function fillConfig(settings) {
+    for (const [name, value] of Object.entries(settings)) config.elements.namedItem(name).value = value;
+  }
+  fillConfig(detection);
   const model = createLocalModelClient(core);
   const monitored = new Map();
   const frames = new Map();
@@ -378,7 +392,7 @@ export function mountSimple(panel, core, speech) {
       if (report.error) reportError('camera',report.error);
       if (report.running && report.eyeState === 'closed') closedAt ??= performance.now();
       else closedAt = undefined;
-      const next = closedAt && performance.now()-closedAt >= 250?'closed':report.running && report.eyeState === 'open'?'open':'unknown';
+      const next = closedAt && performance.now()-closedAt >= detection.confirmMs?'closed':report.running && report.eyeState === 'open'?'open':'unknown';
       const release = phase === 'closed' && next !== 'closed';
       setPhase(next);
       if (release) void core.invoke('simple_frames',{windows:[]}).catch(error=>reportError('release',String(error)));
@@ -458,7 +472,7 @@ export function mountSimple(panel, core, speech) {
       if (!cameraId) throw new Error('未发现摄像头');
       const existing = await core.invoke('gaze_snapshot');
       if (existing.running) await core.invoke('gaze_stop');
-      await core.invoke('gaze_start',{cameraId, confidence:settings.confidence ?? .5,sampleHz:Math.max(5,settings.sampleHz ?? 8),preview:true});
+      await core.invoke('gaze_start',{cameraId, confidence:detection.confidence, lidThresholds:[detection.closedMax,detection.openMin],sampleHz:Math.max(5,settings.sampleHz ?? 8),preview:true});
       active = true;
       session++;
       $('stop').disabled = false;
@@ -502,6 +516,26 @@ export function mountSimple(panel, core, speech) {
     finally { stopping = false; }
     await start();
   };
+  config.onsubmit = async event => {
+    event.preventDefault();
+    if (starting || stopping) return;
+    const next = Object.fromEntries(Object.keys(defaults).map(name => [name, config.elements.namedItem(name).valueAsNumber]));
+    if (next.openMin - next.closedMax < .0299) {
+      $('config-note').textContent = '睁眼下限须比闭眼上限至少高 0.03。';
+      return;
+    }
+    detection = next;
+    localStorage.setItem(configKey, JSON.stringify(next));
+    $('config-note').textContent = '已保存';
+    if (!active) return;
+    $('apply').disabled = $('device').disabled = true;
+    stopping = true;
+    try { await stop(); }
+    finally { stopping = false; }
+    try { await start(); }
+    finally { $('apply').disabled = false; }
+  };
+  $('defaults').onclick = () => { fillConfig(defaults); config.requestSubmit(); };
   $('state').textContent = PHASE.idle;
   if (!core) $('start').disabled = $('device').disabled = true;
   return {open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && (phase === 'closed' || !!announcement), running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); } }};

@@ -78,7 +78,8 @@ class EyeDetector:
 EYE_IDS = [(33, 133, 160, 144, 158, 153), (362, 263, 385, 380, 387, 373)]
 
 
-def landmark_eye_state(points, width, height):
+def landmark_eye_state(points, width, height, thresholds=(0.14, 0.23)):
+    closed_max, open_min = thresholds
     widths, ratios = [], []
     for indices in EYE_IDS:
         a, b, c, d, e, f = points[list(indices)] * [width, height]
@@ -89,20 +90,20 @@ def landmark_eye_state(points, width, height):
         ratios.append((np.linalg.norm(c - d) + np.linalg.norm(e - f)) / (2 * horizontal))
     if not np.isfinite(ratios).all() or min(widths) < 0.60 * max(widths):
         return "unknown"
-    if min(ratios) >= 0.23 and max(ratios) <= 0.55:
+    if min(ratios) >= open_min and max(ratios) <= 0.55:
         return "open"
-    if min(ratios) >= 0.02 and max(ratios) <= 0.14:
+    if min(ratios) >= 0.02 and max(ratios) <= closed_max:
         return "closed"
     return "unknown"
 
 
-def observe_eyes(detector, frame, points):
+def observe_eyes(detector, frame, points, thresholds=(0.14, 0.23)):
     if points is None:
         return "unknown", None, "noFace"
     eye, confidence = detector.observe(frame, points)
     if eye != "unknown":
         return eye, confidence, "yolo"
-    eye = landmark_eye_state(points, frame.shape[1], frame.shape[0])
+    eye = landmark_eye_state(points, frame.shape[1], frame.shape[0], thresholds)
     return eye, None, "landmarks" if eye != "unknown" else "uncertain"
 
 
@@ -211,7 +212,7 @@ def encode_preview(frame, points):
     return None
 
 
-def capture(commands, detector, mesh, camera_index, confidence, sample_hz, preview, directshow_only):
+def capture(commands, detector, mesh, camera_index, confidence, sample_hz, preview, directshow_only, lid_thresholds=(0.14, 0.23)):
     mesh.reset()
     detector.confidence = confidence
     state = GazeSession()
@@ -246,7 +247,7 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
             points = None
             if result.multi_face_landmarks:
                 points = np.asarray([(p.x, p.y) for p in result.multi_face_landmarks[0].landmark])
-            eye, confidence, source = observe_eyes(detector, frame, points)
+            eye, confidence, source = observe_eyes(detector, frame, points, lid_thresholds)
             if eye == "open":
                 # Scale the axes consistently for non-square camera frames.
                 features = gaze_features(points * [frame.shape[1] / frame.shape[0], 1])
