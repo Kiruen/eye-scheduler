@@ -78,7 +78,7 @@ simplePanel.id = 'simple-panel';
 simplePanel.className = 'panel module-panel';
 simplePanel.hidden = true;
 $('#lab-page').prepend(simplePanel);
-const simple = mountSimple(simplePanel, core, {prepare:text => synthesizeSpeech(text, true), stop:() => stopSpeech(false), play:playSimpleSpeech});
+const simple = mountSimple(simplePanel, core, {prepare:synthesizeSpeech, stop:() => stopSpeech(false), play:playSimpleSpeech});
 const moduleNav = document.createElement('div');
 moduleNav.className = 'module-nav';
 moduleNav.setAttribute('role', 'group');
@@ -438,12 +438,15 @@ function synthesizeSpeech(text, warmUp = false) {
     text: Array.from(text.trim()).slice(0, 100).join(''),
   });
 }
-async function playSimpleSpeech(text, started, valid) {
+async function playSimpleSpeech(text, started, valid, prepared) {
+  if (!valid()) return;
   stopSpeech(false);
   const generation = speechGeneration;
   speechBusy = true;
   try {
-    const bytes = await synthesizeSpeech(text);
+    const cached = await prepared;
+    if (generation !== speechGeneration || !valid()) return;
+    const bytes = cached ?? await synthesizeSpeech(text);
     if (generation !== speechGeneration || !valid()) return;
     const url = URL.createObjectURL(new Blob([bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes)], {type:'audio/wav'}));
     const clip = audio = new Audio(url);

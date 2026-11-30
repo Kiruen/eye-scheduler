@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {choose, changedRegion, novelLines} from '../ui/simple.js';
+import {choose, changedRegion, novelLines, eyeAnnouncement} from '../ui/simple.js';
 
 test('mouse relevance prioritizes the conversation region over larger sidebar changes', () => {
   const before = new Uint8ClampedArray(120 * 68 * 4);
@@ -26,4 +26,12 @@ test('windows with fresh mouse activity get priority without starving older wind
 
 test('OCR deduplication keeps new text and omits a growing line prefix', () => {
   assert.deepEqual(novelLines(['构建已经结束，测试全部通过', '等待确认。', '新错误'], ['构建已经结束','等待确认']), ['测试全部通过','新错误']);
+});
+
+test('announces confirmed eye transitions once and ignores an unknown state', () => {
+  assert.equal(eyeAnnouncement(undefined,'open'),null);
+  assert.equal(eyeAnnouncement('open','closed'),'闭眼了');
+  assert.equal(eyeAnnouncement('closed','unknown'),null);
+  assert.equal(eyeAnnouncement('closed','closed'),null);
+  assert.equal(eyeAnnouncement('closed','open'),'睁眼了');
 });

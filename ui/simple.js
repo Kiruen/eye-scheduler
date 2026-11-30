@@ -83,6 +83,12 @@ function localSettings(key) {
   try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
 }
 
+export function eyeAnnouncement(previous, phase) {
+  if (phase === 'closed' && previous !== 'closed') return '闭眼了';
+  if (phase === 'open' && previous === 'closed') return '睁眼了';
+  return null;
+}
+
 export function mountSimple(panel, core, speech) {
   panel.innerHTML = '<div class="section-heading"><div><h2>简化模式</h2><p>自动发现桌面窗口，闭眼时监控热点并排队播报。</p></div><output class="pill" id="simple-state"></output></div>' +
     '<div class="voice-fields"><button id="simple-start">启动摄像头与监控</button><button id="simple-stop" disabled>停止</button><label>摄像头 <select id="simple-device"><option value="">正在检测设备…</option></select></label>' +
@@ -107,6 +113,8 @@ export function mountSimple(panel, core, speech) {
   let modelInFlight = false, eyePolling = false, scanning = false, nextScan = 0;
   const lastVisual = new Map();
   let readiness = '';
+  let lastEye, announcement;
+  const cues = new Map();
   const phaseIs = token => active && phase === 'closed' && generation === token;
   const note = message => {
     const item = document.createElement('li');
@@ -126,9 +134,30 @@ export function mountSimple(panel, core, speech) {
   function setPhase(value) {
     if (phase === value) return;
     if (phase === 'closed') { reset(); lastScan = undefined; sampleMs = 0; }
+    else if (announcement) speech.stop();
+    announcement = undefined;
     phase = value;
     $('state').textContent = PHASE[phase];
     note(PHASE[phase]);
+    if (value !== 'closed' && value !== 'open') return;
+    const line = eyeAnnouncement(lastEye, value);
+    lastEye = value;
+    if (active && line) void announceEye(line);
+  }
+  async function announceEye(line) {
+    const marker = {};
+    announcement = marker;
+    const valid = () => active && announcement === marker;
+    try {
+      await speech.play(line, () => note('播报 · '+line), valid, cues.get(line));
+    } catch (error) {
+      if (valid()) note('状态提示音播放失败 · '+error);
+    } finally {
+      if (announcement === marker) {
+        announcement = undefined;
+        void play(generation);
+      }
+    }
   }
   function reportError(key, message) {
     if (errors.get(key) === message) return;
@@ -295,7 +324,7 @@ export function mountSimple(panel, core, speech) {
     finally { clearTimeout(timer); }
   }
   async function play(token) {
-    if (speaking || !phaseIs(token) || !items.size) return;
+    if (speaking || announcement || !phaseIs(token) || !items.size) return;
     const item = choose(items.values());
     items.delete(item.id);
     speaking = true;
@@ -391,6 +420,8 @@ export function mountSimple(panel, core, speech) {
   async function stop() {
     active = false;
     session++;
+    lastEye = undefined;
+    cues.clear();
     readiness = '';
     nextScan = 0;
     closedAt = undefined;
@@ -433,13 +464,17 @@ export function mountSimple(panel, core, speech) {
       readiness = '模型预热中';
       health();
       const token = session;
+      const closedCue = speech.prepare('闭眼了', true).catch(() => null);
+      const openCue = closedCue.then(() => speech.prepare('睁眼了')).catch(() => null);
+      cues.set('闭眼了', closedCue);
+      cues.set('睁眼了', openCue);
       void Promise.allSettled([
         core.invoke('ocr_run',{source:'fixture',settings:localSettings('eye-scheduler.ocr-settings')}),
-        speech.prepare('桌面监控已就绪。'),
+        Promise.all([closedCue, openCue]),
       ]).then(([ocr, voice]) => {
         if (!active || token !== session) return;
         const ocrReady = ocr.status === 'fulfilled' && !ocr.value.note;
-        readiness = (ocrReady?'OCR 已预热':'OCR 预热失败') + ' · ' + (voice.status === 'fulfilled'?'TTS 已预热':'TTS 预热失败');
+        readiness = (ocrReady?'OCR 已预热':'OCR 预热失败') + ' · ' + (voice.status === 'fulfilled' && voice.value.every(Boolean)?'TTS 已预热':'TTS 预热失败');
         note(readiness);
         health();
       });
@@ -467,5 +502,5 @@ export function mountSimple(panel, core, speech) {
   };
   $('state').textContent = PHASE.idle;
   if (!core) $('start').disabled = $('device').disabled = true;
-  return {open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && phase === 'closed', running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); } }};
+  return {open:()=>{ if (core && !opened) { opened = true; void start(); } }, busy:()=>active && (phase === 'closed' || !!announcement), running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); } }};
 }
