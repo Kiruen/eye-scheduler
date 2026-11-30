@@ -103,8 +103,10 @@ export function mountSimple(panel, core, speech) {
   const seen = new Map();
   let desktop = {windows:[]}, phase = 'idle', generation = 0, active = false, latestInput, closedAt;
   let analyzing = false, speaking = false, starting = false, sampleMs = 0, lastScan, batch = false;
+  let session = 0;
   let modelInFlight = false, eyePolling = false, scanning = false, nextScan = 0;
   const lastVisual = new Map();
+  let readiness = '';
   const phaseIs = token => active && phase === 'closed' && generation === token;
   const note = message => {
     const item = document.createElement('li');
@@ -114,7 +116,7 @@ export function mountSimple(panel, core, speech) {
   };
   function health() {
     const last = sampleMs ? '最近逐窗采样 ' + Math.round(sampleMs) + ' ms' + (sampleMs > 1000 ? '（超过 1 秒）' : '') : '目标采样间隔 500 ms';
-    $('health').textContent = [last, jobs.size+' 窗待识别', items.size+' 窗待播', analyzing?'识别中':'', speaking?'播报中':''].filter(Boolean).join(' · ');
+    $('health').textContent = [last, readiness, jobs.size+' 窗待识别', items.size+' 窗待播', analyzing?'识别中':'', speaking?'播报中':''].filter(Boolean).join(' · ');
   }
   function reset() {
     generation++;
@@ -288,7 +290,7 @@ export function mountSimple(panel, core, speech) {
     try {
       const all = [...item.lines.values()];
       const lines = [];
-      let remaining = 44;
+      let remaining = 28;
       while (all.length && remaining > 5) {
         const chars = Array.from(all.shift());
         lines.push(chars.slice(0,remaining).join(''));
@@ -375,6 +377,8 @@ export function mountSimple(panel, core, speech) {
   }
   async function stop() {
     active = false;
+    session++;
+    readiness = '';
     nextScan = 0;
     closedAt = undefined;
     lastScan = undefined;
@@ -401,10 +405,22 @@ export function mountSimple(panel, core, speech) {
       if (!cameraId) throw new Error('未发现摄像头');
       await core.invoke('gaze_start',{cameraId, confidence:settings.confidence ?? .5,sampleHz:Math.max(5,settings.sampleHz ?? 8),preview:true});
       active = true;
+      session++;
       $('stop').disabled = false;
       setPhase('unknown');
-      void core.invoke('ocr_status').catch(()=>{});
-      void speech.prepare('桌面监控已就绪。').catch(()=>{});
+      readiness = '模型预热中';
+      health();
+      const token = session;
+      void Promise.allSettled([
+        core.invoke('ocr_run',{source:'fixture',settings:localSettings('eye-scheduler.ocr-settings')}),
+        speech.prepare('桌面监控已就绪。'),
+      ]).then(([ocr, voice]) => {
+        if (!active || token !== session) return;
+        const ocrReady = ocr.status === 'fulfilled' && !ocr.value.note;
+        readiness = (ocrReady?'OCR 已预热':'OCR 预热失败') + ' · ' + (voice.status === 'fulfilled'?'TTS 已预热':'TTS 预热失败');
+        note(readiness);
+        health();
+      });
       void eyeTick();
       void tick();
     } catch (error) { note('启动失败 · '+error); }

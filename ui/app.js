@@ -78,7 +78,7 @@ simplePanel.id = 'simple-panel';
 simplePanel.className = 'panel module-panel';
 simplePanel.hidden = true;
 $('#lab-page').prepend(simplePanel);
-const simple = mountSimple(simplePanel, core, {prepare:synthesizeSpeech, stop:() => stopSpeech(false), play:playSimpleSpeech});
+const simple = mountSimple(simplePanel, core, {prepare:text => synthesizeSpeech(text, true), stop:() => stopSpeech(false), play:playSimpleSpeech});
 const moduleNav = document.createElement('div');
 moduleNav.className = 'module-nav';
 moduleNav.setAttribute('role', 'group');
@@ -430,8 +430,9 @@ function scheduleSpeech(text) {
   clearTimeout(speechTimer);
   speechTimer = setTimeout(() => { speechTimer = undefined; void speak(text); }, 300);
 }
-function synthesizeSpeech(text) {
+function synthesizeSpeech(text, warmUp = false) {
   return core.invoke('synthesize', {
+    warmUp,
     voice: Number($('#voice-id').value),
     speed: $('#voice-speed').valueAsNumber || 1,
     text: Array.from(text.trim()).slice(0, 100).join(''),

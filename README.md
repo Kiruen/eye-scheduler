@@ -91,3 +91,5 @@ Copy-Item src-tauri/target/release/eye-scheduler.exe dist/eye-scheduler.exe
 node --test scripts/simple.test.mjs
 cargo test --locked --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol background_capture_smoke -- --ignored --nocapture
 ```
+
+168 本机样例测量中，6 个后台窗口一次 WGC 取帧约 16 ms。常驻 PP-OCR 热态样例约 0.38–0.39 秒，Kokoro 短句热态约 1.54–1.63 秒。两套工作进程均在模式启动后尝试预热，避免磁盘语音缓存掩盖实际的模型冷启动。上述数字是独立阶段耗时，实际闭眼至可听语音仍以现场测量为准。

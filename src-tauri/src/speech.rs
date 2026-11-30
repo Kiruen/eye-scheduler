@@ -48,6 +48,7 @@ pub async fn synthesize(
     voice: u32,
     speed: f32,
     text: String,
+    warm_up: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     if ![3, 4, 5].contains(&voice)
         || !(0.75..=4.0).contains(&speed)
@@ -66,6 +67,7 @@ pub async fn synthesize(
         ];
         let pack_revision = pack_revision(&root).ok();
         let cache = cache_dir
+            .filter(|_| warm_up != Some(true))
             .zip(pack_revision.as_ref())
             .map(|(dir, revision)| cache_path(&dir, revision, &args, &text));
         if let Some(audio) = cache.as_deref().and_then(read_cached_audio) {
