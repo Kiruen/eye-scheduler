@@ -28,6 +28,7 @@ class EyeFallbackTests(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(model.classify(np.array([.30,.35]))[0], "open")
         self.assertEqual(model.classify(np.array([.17,.20]), "open")[0], "closed")
+        self.assertEqual(model.classify(np.array([.22,.26]))[0], "closed")
         self.assertEqual(model.classify(np.array([.17,.32]))[0], "unknown")
 
     def test_no_face_stays_unknown(self):

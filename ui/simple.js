@@ -12,7 +12,7 @@ export function choose(items) {
   return [...items].sort((a,b) => (b.priority - a.priority) * 700 + (a.eligibleAt ?? a.at) - (b.eligibleAt ?? b.at))[0];
 }
 
-export function changedRegion(before, after, focus, threshold) {
+export function changedRegions(before, after, focus, threshold) {
   const [w,h] = GRID;
   const tiles = new Map();
   const pixels = new Uint8Array(w*h);
@@ -45,14 +45,17 @@ export function changedRegion(before, after, focus, threshold) {
     regions.push({rect:[Math.max(0,left-6),Math.max(0,top-4),Math.min(w,right+6),Math.min(h,bottom+4)], count, relevant});
   }
   regions.sort((a,b) => Number(b.relevant)-Number(a.relevant) || b.count-a.count);
-  if (!regions.length) return null;
-  const main = regions[0];
-  if (main.relevant) {
-    // Keep the OCR crop around the interaction cluster when a large repaint touches it.
-    const [l,t,r,b] = main.rect;
-    main.rect = [Math.max(l,focus.x-34),Math.max(t,focus.y-20),Math.min(r,focus.x+34),Math.min(b,focus.y+20)];
-  }
-  return {...main, pixels};
+  return regions.map(region => {
+    if (region.relevant) {
+      const [l,t,r,b] = region.rect;
+      region.rect = [Math.max(l,focus.x-34),Math.max(t,focus.y-20),Math.min(r,focus.x+34),Math.min(b,focus.y+20)];
+    }
+    return {...region,pixels};
+  });
+}
+
+export function changedRegion(...args) {
+  return changedRegions(...args)[0] ?? null;
 }
 
 export function novelLines(current, previous) {
@@ -121,7 +124,7 @@ export function mountSimple(panel, core, speech) {
   const items = new Map();
   const baseline = new Map();
   const seen = new Map();
-  let desktop = {windows:[]}, phase = 'idle', generation = 0, active = false, latestInput, closedAt;
+  let desktop = {windows:[]}, phase = 'idle', generation = 0, active = false, latestInput, closedAt, lastClosedEvidence, firstContext;
   let analyzing = false, speaking = false, starting = false, sampleMs = 0, lastScan, batch = false;
   let session = 0;
   let modelInFlight = false, eyePolling = false, scanning = false, nextScan = 0;
@@ -155,6 +158,7 @@ export function mountSimple(panel, core, speech) {
     phase = value;
     $('state').textContent = PHASE[phase];
     note(PHASE[phase]);
+    if (value === 'closed') firstContext = null;
     if (value !== 'closed' && value !== 'open') return;
     const line = eyeAnnouncement(lastEye, value);
     lastEye = value;
@@ -190,7 +194,9 @@ export function mountSimple(panel, core, speech) {
     const next = new Map(eligible.map(win => [win.id, win.pid]));
     for (const [id, pid] of monitored) {
       if (next.get(id) === pid) continue;
-      for (const store of [frames, focus, errors, jobs, items, baseline, seen, lastVisual]) store.delete(id);
+      for (const store of [frames, focus, errors, items, seen, lastVisual]) store.delete(id);
+      for (const [key, job] of jobs) if (job.id === id) jobs.delete(key);
+      for (const key of baseline.keys()) if (key.startsWith(id+':')) baseline.delete(key);
     }
     monitored.clear();
     for (const [id, pid] of next) monitored.set(id, pid);
@@ -259,11 +265,25 @@ export function mountSimple(panel, core, speech) {
     const current = small.getImageData(0,0,...GRID).data;
     const previous = frames.get(frame.id);
     frames.set(frame.id,{pixels:current,image});
-    if (!previous || previous.image.width !== image.width || previous.image.height !== image.height) return;
     const point = interaction(frame.id);
-    const region = changedRegion(previous.pixels,current,point,settings.changeThreshold || 24);
-    if (!region) return;
-    showHeat(small,region,title);
+    const regions = previous?.image.width === image.width && previous.image.height === image.height
+      ? changedRegions(previous.pixels,current,point,settings.changeThreshold || 24) : [];
+    if (regions.length) showHeat(small,regions[0],title);
+    if (firstContext?.id === frame.id && !firstContext.queued) {
+      firstContext.queued = true;
+      const {x,y} = firstContext.point;
+      const context = {rect:[Math.max(0,x-40),Math.max(0,y-22),Math.min(GRID[0],x+40),Math.min(GRID[1],y+22)], pixels:new Uint8Array(GRID[0]*GRID[1]), relevant:true};
+      if (!regions.length) showHeat(small,context,title);
+      queueRegion(frame.id,title,image,null,context,'context');
+      note(title+' · 正在读取闭眼时的鼠标周边');
+    }
+    for (const region of regions) {
+      const [l,t,r,b] = region.rect;
+      const cell = Math.floor((l+r)/32)+','+Math.floor((t+b)/24);
+      queueRegion(frame.id,title,image,previous.image,region,cell);
+    }
+  }
+  function queueRegion(id,title,image,previous,region,cell) {
     const [l,t,r,b] = region.rect;
     const x = l*image.width/GRID[0], y = t*image.height/GRID[1];
     const width = (r-l)*image.width/GRID[0], height = (b-t)*image.height/GRID[1];
@@ -273,10 +293,26 @@ export function mountSimple(panel, core, speech) {
       ctx.drawImage(source,x,y,width,height,0,0,crop.width,crop.height);
       return crop.toDataURL('image/png').split(',')[1];
     };
-    const latest = jobs.get(frame.id);
-    jobs.set(frame.id,{id:frame.id,title,priority:region.relevant?2:Number(frame.id === desktop.input?.window),at:latest?.at ?? performance.now(), area:region.count,
-      image:encode(image), previous:latest?.rect.join(',') === region.rect.join(',') ? latest.previous : encode(previous.image),
+    const key = id+':'+cell;
+    const latest = jobs.get(key);
+    jobs.set(key,{key,id,title,context:!previous,priority:!previous?6:region.relevant?2:Number(id === desktop.input?.window),
+      at:latest?.at ?? performance.now(), area:region.count ?? 0, image:encode(image),
+      previous:!previous?null:latest?.rect.join(',') === region.rect.join(',') ? latest.previous : encode(previous),
       rect:region.rect});
+  }
+  function pickContext(skip) {
+    const input = desktop.input;
+    const suitable = win => win.id !== skip && !errors.has(win.id) && monitored.has(win.id);
+    const window = desktop.windows.find(win => win.id === input?.pointerWindow && suitable(win))
+      ?? desktop.windows.find(win => win.id === input?.window && suitable(win))
+      ?? desktop.windows.find(suitable);
+    if (!window) return null;
+    const [l,t,r,b] = window.rect;
+    const [x,y] = input?.cursor ?? [0,0];
+    const point = x >= l && x < r && y >= t && y < b
+      ? {x:Math.floor((x-l)*GRID[0]/(r-l)), y:Math.floor((y-t)*GRID[1]/(b-t))}
+      : interaction(window.id) ?? {x:GRID[0]/2,y:GRID[1]/2};
+    return {id:window.id,point,queued:false,at:performance.now()};
   }
   function enqueue(job, lines) {
     const remembered = seen.get(job.id) ?? new Map();
@@ -304,7 +340,7 @@ export function mountSimple(panel, core, speech) {
   async function analyze(token, settings) {
     if (analyzing || batch || !phaseIs(token) || !jobs.size) return;
     const job = choose(jobs.values());
-    jobs.delete(job.id);
+    jobs.delete(job.key);
     analyzing = true;
     health();
     const started = performance.now();
@@ -314,13 +350,14 @@ export function mountSimple(panel, core, speech) {
       if (!phaseIs(token) || !monitored.has(job.id)) return;
       const lines = splitLines(response.text);
       const rect = job.rect.join(',');
-      const earlier = baseline.get(job.id);
+      const earlier = baseline.get(job.key);
       let previous = earlier?.rect === rect ? earlier.lines : null;
-      if (!previous && lines.length) previous = splitLines((await read(job.previous)).text);
+      if (job.previous && !previous && lines.length) previous = splitLines((await read(job.previous)).text);
       if (!phaseIs(token) || !monitored.has(job.id)) return;
-      baseline.set(job.id,{rect,lines});
+      baseline.set(job.key,{rect,lines});
       const fresh = novelLines(lines, previous ?? []);
       if (fresh.length) enqueue(job,fresh);
+      else if (job.context) enqueue(job,['鼠标周边没有识别到文字，我会继续关注窗口变化']);
       else if (!lines.length && job.area >= 85 && performance.now() - (lastVisual.get(job.id) ?? -Infinity) > 10000) {
         lastVisual.set(job.id,performance.now());
         const message = '画面发生变化，未识别到新增文字';
@@ -407,9 +444,13 @@ export function mountSimple(panel, core, speech) {
         report.eyeRatios && '双眼 '+report.eyeRatios.map(n=>n.toFixed(2)).join(' / '),
         report.closedLimits && '闭眼阈值 '+report.closedLimits.map(n=>n.toFixed(2)).join(' / ')].filter(Boolean).join(' · ');
       if (report.error) reportError('camera',report.error);
-      if (report.running && report.eyeState === 'closed') closedAt ??= performance.now();
-      else closedAt = undefined;
-      const next = closedAt && performance.now()-closedAt >= detection.confirmMs?'closed':report.running && report.eyeState === 'open'?'open':'unknown';
+      const now = performance.now();
+      const closedEvidence = report.running && report.eyeState === 'closed';
+      if (closedEvidence) { closedAt ??= now; lastClosedEvidence = now; }
+      const briefGap = report.running && report.eyeSource === 'uncertain' && closedAt !== undefined && now-lastClosedEvidence <= 450;
+      if (!closedEvidence && !briefGap) closedAt = undefined;
+      const next = (closedEvidence && now-closedAt >= detection.confirmMs) || (briefGap && phase === 'closed')
+        ? 'closed' : report.running && report.eyeState === 'open' ? 'open' : 'unknown';
       const release = phase === 'closed' && next !== 'closed';
       setPhase(next);
       if (release) void core.invoke('simple_frames',{windows:[]}).catch(error=>reportError('release',String(error)));
@@ -430,6 +471,16 @@ export function mountSimple(panel, core, speech) {
       await windows();
       if (!active || phase !== 'closed') return;
       const token = generation;
+      firstContext ??= pickContext();
+      if (firstContext && !firstContext.queued && performance.now()-firstContext.at > 1200) {
+        const fallback = firstContext.retried ? null : pickContext(firstContext.id);
+        if (fallback) firstContext = {...fallback,retried:true};
+        else {
+          firstContext.queued = true;
+          const window = desktop.windows.find(win => win.id === firstContext.id);
+          enqueue({id:firstContext.id,title:window?.title ?? '桌面',at:performance.now(),priority:5},['鼠标附近的窗口暂时无法读取，我会继续关注其他窗口']);
+        }
+      }
       const sampleStart = performance.now();
       const results = await core.invoke('simple_frames',{windows:[...monitored.keys()]});
       sampleMs = lastScan === undefined?performance.now()-sampleStart:performance.now()-lastScan;

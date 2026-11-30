@@ -69,7 +69,11 @@ pub fn simple_windows() -> Value {
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut list as *mut _ as isize));
     }
-    json!({"windows":list,"input":crate::native::sample().map(|s| json!({"window":s.window,"cursor":s.cursor,"stamp":s.input_stamp}))})
+    json!({"windows":list,"input":crate::native::sample().map(|s| {
+        use windows::Win32::Foundation::POINT;
+        let pointer = unsafe { GetAncestor(WindowFromPoint(POINT { x: s.cursor.0, y: s.cursor.1 }), GA_ROOT) };
+        json!({"window":s.window,"pointerWindow":pointer.0 as isize,"cursor":s.cursor,"stamp":s.input_stamp})
+    })})
 }
 
 #[tauri::command]

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {choose, changedRegion, novelLines, eyeAnnouncement} from '../ui/simple.js';
+import {choose, changedRegion, changedRegions, novelLines, eyeAnnouncement} from '../ui/simple.js';
 
 test('mouse relevance prioritizes the conversation region over larger sidebar changes', () => {
   const before = new Uint8ClampedArray(120 * 68 * 4);
@@ -34,4 +34,13 @@ test('announces confirmed eye transitions once and ignores an unknown state', ()
   assert.equal(eyeAnnouncement('closed','unknown'),null);
   assert.equal(eyeAnnouncement('closed','closed'),null);
   assert.equal(eyeAnnouncement('closed','open'),'睁眼了');
+});
+
+test('keeps separate hotspots in the same window', () => {
+  const before = new Uint8ClampedArray(120*68*4);
+  const after = before.slice();
+  for (const start of [8,88]) {
+    for(let y=16;y<24;y++) for(let x=start;x<start+8;x++) after[(y*120+x)*4]=100;
+  }
+  assert.equal(changedRegions(before,after,{x:10,y:20},24).length,2);
 });

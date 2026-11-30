@@ -96,6 +96,7 @@ class Eyelids:
     def __init__(self, thresholds):
         self.closed_max, self.open_min = thresholds
         self.open_samples = []
+        self.closed = False
 
     def classify(self, ratios, yolo="unknown"):
         limit = np.full(2, self.closed_max)
@@ -103,12 +104,20 @@ class Eyelids:
             baseline = np.median(self.open_samples, axis=0)
             limit = np.maximum(limit, np.minimum(baseline * 0.68, 0.24))
         if ratios is None:
+            self.closed = yolo == "closed"
             return yolo, limit
-        if np.all(ratios >= 0.015) and np.all(ratios <= limit):
+        bilateral = np.all(ratios >= 0.005)
+        relative = ratios / baseline if len(self.open_samples) >= 3 else None
+        partly_closed = relative is not None and np.max(relative) <= 0.81 and np.mean(relative) <= 0.74
+        held_closed = self.closed and relative is not None and np.max(relative) <= 0.85 and np.mean(relative) <= 0.79
+        if bilateral and (np.all(ratios <= limit) or partly_closed or held_closed):
+            self.closed = True
             return "closed", limit
         if np.all(ratios >= self.open_min) and np.all(ratios <= 0.55) and yolo != "closed":
             self.open_samples = (self.open_samples + [ratios])[-21:]
+            self.closed = False
             return "open", limit
+        self.closed = yolo == "closed"
         return yolo, limit
 
 
