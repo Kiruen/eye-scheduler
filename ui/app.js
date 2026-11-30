@@ -78,7 +78,7 @@ simplePanel.id = 'simple-panel';
 simplePanel.className = 'panel module-panel';
 simplePanel.hidden = true;
 $('#lab-page').prepend(simplePanel);
-const simple = mountSimple(simplePanel, core, {prepare:synthesizeSpeech, cue:(closed, mode)=>core.invoke('eye_cue',{closed, mode, volume:Number($('#voice-volume').value)}), stop:() => stopSpeech(false), play:playSimpleSpeech});
+const simple = mountSimple(simplePanel, core, {prepare:synthesizeSpeech, first:text=>core.invoke('screen_read_first',{text,volume:Number($('#voice-volume').value)}), cue:(closed, mode)=>core.invoke('eye_cue',{closed, mode, volume:Number($('#voice-volume').value)}), stop:() => stopSpeech(false), play:playSimpleSpeech});
 const moduleNav = document.createElement('div');
 moduleNav.className = 'module-nav';
 moduleNav.setAttribute('role', 'group');
@@ -438,24 +438,25 @@ function synthesizeSpeech(text, warmUp = false) {
     text: Array.from(text.trim()).slice(0, 100).join(''),
   });
 }
-async function playSimpleSpeech(text, started, valid) {
+async function playSimpleSpeech(text, started, valid, playAfter = 0) {
   if (!valid()) return;
   stopSpeech(false);
   const generation = speechGeneration;
   speechBusy = true;
   try {
     const bytes = await synthesizeSpeech(text);
+    if (playAfter > performance.now()) await new Promise(resolve => setTimeout(resolve,playAfter-performance.now()));
     if (generation !== speechGeneration || !valid()) return;
     const url = URL.createObjectURL(new Blob([bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes)], {type:'audio/wav'}));
     const clip = audio = new Audio(url);
     clip.volume = Number($('#voice-volume').value) / 100;
     try {
       const end = new Promise(resolve => {
-        for (const name of ['ended','pause','error']) clip.addEventListener(name,resolve,{once:true});
+        for (const name of ['ended','pause','error']) clip.addEventListener(name,() => resolve(name),{once:true});
       });
       await clip.play();
       if (generation === speechGeneration && valid()) started();
-      await end;
+      return await end;
     } finally { URL.revokeObjectURL(url); }
   } finally { if (generation === speechGeneration) speechBusy = false; }
 }

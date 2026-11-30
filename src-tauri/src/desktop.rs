@@ -191,3 +191,48 @@ pub fn self_controls() -> Result<Value, String> {
         Ok(json!({"value":value.CurrentValue()?.to_string(),"invoked":true}))
     })
 }
+
+#[tauri::command]
+pub async fn simple_pointer_text(x: i32, y: i32, window: isize) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = with_uia(|automation| unsafe {
+            let hwnd = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+            if hwnd.0 as isize != window {
+                return Ok(Value::Null);
+            }
+            let item = automation.ElementFromPoint(POINT { x, y })?;
+            if item.CurrentIsPassword().unwrap_or(true.into()).as_bool() {
+                return Ok(Value::Null);
+            }
+            let kind = item.CurrentControlType()?.0;
+            if ![
+                UIA_TextControlTypeId.0,
+                UIA_EditControlTypeId.0,
+                UIA_HyperlinkControlTypeId.0,
+            ]
+            .contains(&kind)
+            {
+                return Ok(Value::Null);
+            }
+            let value = if kind == UIA_EditControlTypeId.0 {
+                item.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|pattern| pattern.CurrentValue())
+                    .ok()
+                    .map(|v| v.to_string())
+            } else {
+                None
+            };
+            let value = value
+                .filter(|text| !text.trim().is_empty())
+                .or_else(|| item.CurrentName().ok().map(|v| v.to_string()));
+            Ok(json!(value.map(|text| text
+                .trim()
+                .chars()
+                .take(120)
+                .collect::<String>())))
+        })?;
+        Ok(result.as_str().unwrap_or_default().to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}

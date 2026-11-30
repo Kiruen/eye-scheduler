@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {choose, changedRegion, changedRegions, distanceToBox, novelLines, eyeAnnouncement} from '../ui/simple.js';
+import {choose, changedRegion, changedRegions, distanceToBox, novelLines, eyeAnnouncement, stopOnEyeTransition} from '../ui/simple.js';
 
 test('mouse relevance prioritizes the conversation region over larger sidebar changes', () => {
   const before = new Uint8ClampedArray(120 * 68 * 4);
@@ -49,4 +49,10 @@ test('click OCR ranks the text enclosing the pointer ahead of neighboring lines'
   const line = [[3,8],[40,8],[40,16],[3,16]];
   assert.equal(distanceToBox(line,[12,12]),0);
   assert.equal(distanceToBox(line,[12,26]),10);
+});
+
+test('opening or brief uncertainty never truncates a line that has started', () => {
+  assert.equal(stopOnEyeTransition('open',true),false);
+  assert.equal(stopOnEyeTransition('unknown',true),false);
+  assert.equal(stopOnEyeTransition('open',false),true);
 });

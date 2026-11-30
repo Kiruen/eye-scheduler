@@ -1,6 +1,7 @@
 import argparse
 import base64
 import json
+import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import sys
@@ -109,8 +110,9 @@ class Eyelids:
         bilateral = np.all(ratios >= 0.005)
         relative = ratios / baseline if len(self.open_samples) >= 3 else None
         partly_closed = relative is not None and np.max(relative) <= 0.81 and np.mean(relative) <= 0.74
+        asymmetric = relative is not None and np.max(relative) <= 0.86 and np.min(relative) <= 0.62 and np.mean(relative) <= 0.76
         held_closed = self.closed and relative is not None and np.max(relative) <= 0.85 and np.mean(relative) <= 0.79
-        if bilateral and (np.all(ratios <= limit) or partly_closed or held_closed):
+        if bilateral and (np.all(ratios <= limit) or partly_closed or asymmetric or held_closed):
             self.closed = True
             return "closed", limit
         if np.all(ratios >= self.open_min) and np.all(ratios <= 0.55) and yolo != "closed":
@@ -245,8 +247,12 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
     detector.confidence = confidence
     state = GazeSession()
     eyelids = Eyelids(lid_thresholds)
-    camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
-    if not camera.isOpened() and not directshow_only:
+    recording = os.getenv("EYESCHEDULER_GAZE_REPLAY")
+    if recording:
+        camera = cv2.VideoCapture(str(Path(recording)))
+    else:
+        camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+    if not recording and not camera.isOpened() and not directshow_only:
         camera.release()
         camera = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
     try:
@@ -254,6 +260,7 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
             raise RuntimeError(f"无法打开摄像头 #{camera_index}，请检查设备和 Windows 相机权限。")
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        frame_step = max(1, round(camera.get(cv2.CAP_PROP_FPS) / sample_hz)) if recording else 1
         calibration_error = None
         last_preview = -float("inf")
         while True:
@@ -270,7 +277,16 @@ def capture(commands, detector, mesh, camera_index, confidence, sample_hz, previ
             begin = time.monotonic()
             ok, frame = camera.read()
             if not ok:
+                if recording:
+                    break
                 raise RuntimeError("摄像头未返回图像。")
+            if recording:
+                for _ in range(frame_step - 1):
+                    if not camera.grab():
+                        break
+                h, w = frame.shape[:2]
+                if w > 640:
+                    frame = cv2.resize(frame, (640, round(h * 640 / w)))
             result = mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             features = None
             points = None

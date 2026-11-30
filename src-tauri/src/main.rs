@@ -395,10 +395,10 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            simple_capture::simple_windows,
+            simple_capture::simple_windows, desktop::simple_pointer_text,
             simple_capture::simple_frames,
             mode, scenario, replay, wake, snapshot, pin_dashboard, probe,
-            speech::synthesize, speech::eye_cue, speech::eye_cue_prepare, uia_listen, windows_listen,
+            speech::synthesize, speech::eye_cue, speech::eye_cue_prepare, speech::screen_read_first, speech::screen_audio_busy, uia_listen, windows_listen,
             local_model::summarize_ocr, local_model::analyze_screen,
             local_model::local_model_status, local_model::capture_model_screen,
             jev::jev_status, jev::jev_preview, jev::jev_advise,
