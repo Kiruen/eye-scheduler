@@ -3,6 +3,7 @@ import { mountLocalModel } from './local-model.js';
 import {mountJev} from './jev.js';
 
 import { mountInterfaceDocs } from './interface-docs.js';
+import { mountSimple } from './simple.js';
 import { mountClosedEyes } from './closed-eyes.js';
 import { mountGaze } from './gaze.js';
 import { mountOcr } from './ocr.js';
@@ -68,6 +69,16 @@ const paintClosedEyes = mountClosedEyes($('#lab-page'), core && {
 const modulePages = [
   ['llm', 'LLM 模型'], ['yolo', 'YOLO 视线'], ['jev', 'Jev 决策'], ['ocr', 'OCR 识别'],
 ];
+const simpleNav = document.createElement('button');
+simpleNav.dataset.page = 'simple';
+simpleNav.textContent = '简化模式';
+$('#navigation').prepend(simpleNav);
+const simplePanel = document.createElement('section');
+simplePanel.id = 'simple-panel';
+simplePanel.className = 'panel module-panel';
+simplePanel.hidden = true;
+$('#lab-page').prepend(simplePanel);
+const simple = mountSimple(simplePanel, core, {prepare:synthesizeSpeech, stop:() => stopSpeech(false), play:playSimpleSpeech});
 const moduleNav = document.createElement('div');
 moduleNav.className = 'module-nav';
 moduleNav.setAttribute('role', 'group');
@@ -109,6 +120,7 @@ let frames;
 const calls = {picture: 0, api: 0};
 
 function paint(state) {
+  simple.clock();
   if (!state) return;
   const previousWake = snapshot?.lastWake?.id;
   if (snapshot && state.demo !== snapshot.demo && $('#voice-enabled').checked && $('#voice-mode').checked) {
@@ -327,19 +339,20 @@ showEventTypeCount();
 $('#event-speech').checked = localStorage.getItem('event-speech') === 'true';
 $('#event-speech').onchange = () => localStorage.setItem('event-speech', String($('#event-speech').checked));
 function showPage(page) {
-  showGaze(page === 'yolo');
+  showGaze(page === 'yolo' && !simple.running());
   cancelProbe();
   activePage = page;
   $('#global-delay').hidden = !['api','vision','llm','ocr'].includes(page);
   for (const [id, target] of [['scheduler-overview','scheduler'],['scheduler-panel','scheduler'],
     ['api-panel','api'],['vision-panel','vision'],['events-panel','events'],['voice-page','voice'],
-    ['closed-eyes-panel','closed-eyes'], ...modulePages.map(([key]) => [key + '-panel', key])]) {
+    ['closed-eyes-panel','closed-eyes'], ['simple-panel','simple'], ...modulePages.map(([key]) => [key + '-panel', key])]) {
     $('#' + id).hidden = page !== target;
   }
   for (const control of document.querySelectorAll('[data-page]')) {
     control.setAttribute('aria-current', control.dataset.page === page ? 'page' : 'false');
   }
   if (snapshot) paintEvents(snapshot);
+  if (page === 'simple') void simple.open();
   if (page === 'ocr') void ocr.refreshStatus();
   window.scrollTo(0, 0);
 }
@@ -413,6 +426,7 @@ function stopSpeech(report = true) {
   if (report) put('#voice-status', '已停止播放');
 }
 function scheduleSpeech(text) {
+  if (simple.busy()) return;
   clearTimeout(speechTimer);
   speechTimer = setTimeout(() => { speechTimer = undefined; void speak(text); }, 300);
 }
@@ -422,6 +436,26 @@ function synthesizeSpeech(text) {
     speed: $('#voice-speed').valueAsNumber || 1,
     text: Array.from(text.trim()).slice(0, 100).join(''),
   });
+}
+async function playSimpleSpeech(text, started, valid) {
+  stopSpeech(false);
+  const generation = speechGeneration;
+  speechBusy = true;
+  try {
+    const bytes = await synthesizeSpeech(text);
+    if (generation !== speechGeneration || !valid()) return;
+    const url = URL.createObjectURL(new Blob([bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes)], {type:'audio/wav'}));
+    const clip = audio = new Audio(url);
+    clip.volume = Number($('#voice-volume').value) / 100;
+    try {
+      const end = new Promise(resolve => {
+        for (const name of ['ended','pause','error']) clip.addEventListener(name,resolve,{once:true});
+      });
+      await clip.play();
+      if (generation === speechGeneration && valid()) started();
+      await end;
+    } finally { URL.revokeObjectURL(url); }
+  } finally { if (generation === speechGeneration) speechBusy = false; }
 }
 async function speak(text) {
   clearTimeout(speechTimer);

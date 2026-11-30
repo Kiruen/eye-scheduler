@@ -1,0 +1,29 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {choose, changedRegion, novelLines} from '../ui/simple.js';
+
+test('mouse relevance prioritizes the conversation region over larger sidebar changes', () => {
+  const before = new Uint8ClampedArray(120 * 68 * 4);
+  const after = before.slice();
+  function mark(x0,y0,w,h) {
+    for(let y=y0;y<y0+h;y++) for(let x=x0;x<x0+w;x++) after[(y*120+x)*4] = 100;
+  }
+  mark(1,8,15,48);
+  mark(59,25,15,12);
+  const region = changedRegion(before,after,{x:65,y:30},24);
+  assert.equal(region.relevant,true);
+  assert.ok(region.rect[0] > 20);
+  assert.equal(changedRegion(before,before,null,24),null);
+});
+
+test('windows with fresh mouse activity get priority without starving older windows', () => {
+  const low = {id:1,priority:0,at:100};
+  const high = {id:2,priority:2,at:800};
+  assert.equal(choose([low,high]).id,2);
+  assert.equal(choose([low,{...high,at:2000}]).id,1);
+});
+
+
+test('OCR deduplication keeps new text and omits a growing line prefix', () => {
+  assert.deepEqual(novelLines(['构建已经结束，测试全部通过', '等待确认。', '新错误'], ['构建已经结束','等待确认']), ['测试全部通过','新错误']);
+});

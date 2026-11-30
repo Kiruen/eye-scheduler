@@ -24,3 +24,4 @@
 .jev-probabilities label { display: grid; grid-template-columns: minmax(7em, max-content) 1fr 3em; align-items: center; gap: 12px; }
 .jev-probabilities meter { width: 100%; }
 #jev-request pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#simple-camera{display:block;width:min(100%,320px);border-radius:8px;margin-top:8px}#simple-heat{width:100%;max-height:220px;margin-top:8px}#simple-panel .overview{margin:16px 0;align-items:start}#simple-windows{max-height:230px;overflow:auto}#simple-log li{overflow-wrap:anywhere}

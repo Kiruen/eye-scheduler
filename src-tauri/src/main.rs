@@ -10,6 +10,7 @@ mod input_events;
 mod jev;
 mod local_model;
 mod native;
+mod simple_capture;
 mod speech;
 mod uia_events;
 mod wgc;
@@ -160,7 +161,11 @@ async fn probe(app: AppHandle, api: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn ocr_run(source: String, settings: hotspot::Settings, image: Option<String>) -> Result<Value, String> {
+async fn ocr_run(
+    source: String,
+    settings: hotspot::Settings,
+    image: Option<String>,
+) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || hotspot::run(&source, settings, image.as_deref()))
         .await
         .map_err(|error| error.to_string())?
@@ -390,6 +395,8 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Signal>, overlay_status: Value) {
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            simple_capture::simple_windows,
+            simple_capture::simple_frames,
             mode, scenario, replay, wake, snapshot, pin_dashboard, probe,
             speech::synthesize, uia_listen, windows_listen,
             local_model::summarize_ocr, local_model::analyze_screen,

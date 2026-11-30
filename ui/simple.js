@@ -1,0 +1,417 @@
+import {createLocalModelClient, loadLocalModelSettings} from './local-model.js';
+
+const TICK = 500;
+const GRID = [120, 68];
+const PHASE = {idle:'未启动', open:'睁眼 · 等待', closed:'闭眼 · 监控桌面', unknown:'眼睛状态未知 · 暂停'};
+const splitLines = text => String(text ?? '').split(/[\n。！？!?]+/).map(line => line.trim()).filter(Boolean);
+const keyOf = line => line.normalize('NFKC').replace(/[\p{P}\s]+/gu, '').toLowerCase();
+const clip = (text, size) => Array.from(text).slice(0, size).join('');
+const canvas = (w,h) => Object.assign(document.createElement('canvas'), {width:w,height:h});
+
+export function choose(items) {
+  return [...items].sort((a,b) => (b.priority - a.priority) * 700 + (a.eligibleAt ?? a.at) - (b.eligibleAt ?? b.at))[0];
+}
+
+export function changedRegion(before, after, focus, threshold) {
+  const [w,h] = GRID;
+  const tiles = new Map();
+  const pixels = new Uint8Array(w*h);
+  for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
+    const offset = (y*w+x)*4;
+    const delta = Math.max(Math.abs(before[offset]-after[offset]), Math.abs(before[offset+1]-after[offset+1]), Math.abs(before[offset+2]-after[offset+2]));
+    if (delta < threshold) continue;
+    pixels[y*w+x] = delta;
+    const key = Math.floor(y/8) * 15 + Math.floor(x/8);
+    tiles.set(key, (tiles.get(key) ?? 0)+1);
+  }
+  const active = new Set([...tiles].filter(([,n]) => n >= 3).map(([key]) => key));
+  const regions = [];
+  while (active.size) {
+    const first = active.values().next().value;
+    const walk = [first];
+    active.delete(first);
+    let left = w, top = h, right = 0, bottom = 0, count = 0;
+    for (const item of walk) {
+      const x = item%15, y = Math.floor(item/15);
+      left = Math.min(left,x*8); top = Math.min(top,y*8);
+      right = Math.max(right,x*8+8); bottom = Math.max(bottom,y*8+8);
+      count += tiles.get(item);
+      for (const next of [x>0?item-1:-1,x<14?item+1:-1,item-15,item+15]) {
+        if (active.delete(next)) walk.push(next);
+      }
+    }
+    if (count < 12) continue;
+    const relevant = focus && focus.x >= left-16 && focus.x <= right+16 && focus.y >= top-12 && focus.y <= bottom+12;
+    regions.push({rect:[Math.max(0,left-6),Math.max(0,top-4),Math.min(w,right+6),Math.min(h,bottom+4)], count, relevant});
+  }
+  regions.sort((a,b) => Number(b.relevant)-Number(a.relevant) || b.count-a.count);
+  if (!regions.length) return null;
+  const main = regions[0];
+  if (main.relevant) {
+    // Keep the OCR crop around the interaction cluster when a large repaint touches it.
+    const [l,t,r,b] = main.rect;
+    main.rect = [Math.max(l,focus.x-34),Math.max(t,focus.y-20),Math.min(r,focus.x+34),Math.min(b,focus.y+20)];
+  }
+  return {...main, pixels};
+}
+
+export function novelLines(current, previous) {
+  const before = previous.map(keyOf).filter(Boolean);
+  return current.flatMap(line => {
+    const normalized = keyOf(line);
+    if (!normalized || before.includes(normalized)) return [];
+    const grown = before.filter(key => key.length >= 4 && normalized.startsWith(key))
+      .sort((a,b) => b.length-a.length)[0];
+    if (!grown) return [line];
+    const chars = Array.from(line);
+    const cut = chars.findIndex((_,i) => keyOf(chars.slice(0,i+1).join('')) === grown);
+    const suffix = cut >= 0 ? chars.slice(cut+1).join('').replace(/^[\p{P}\s]+/u,'') : line;
+    return suffix ? [suffix] : [];
+  });
+}
+
+function imageOf(image) {
+  return new Promise((resolve,reject) => {
+    const bitmap = new Image();
+    bitmap.onload = () => resolve(bitmap);
+    bitmap.onerror = () => reject(new Error('窗口帧解码失败'));
+    bitmap.src = 'data:image/png;base64,' + image;
+  });
+}
+
+function localSettings(key) {
+  try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
+}
+
+export function mountSimple(panel, core, speech) {
+  panel.innerHTML = '<div class="section-heading"><div><h2>简化模式</h2><p>闭眼时监控选定窗口，热点变化排队播报。</p></div><output class="pill" id="simple-state"></output></div>' +
+    '<div class="voice-fields"><button id="simple-start">启动摄像头与监控</button><button id="simple-stop" disabled>停止</button><button id="simple-refresh">刷新窗口</button>' +
+    '<label><input type="checkbox" id="simple-summary"> 本地 LLM 摘要</label><label><input type="checkbox" id="simple-visual"> 本地视觉 LLM 分析无文字热点</label></div>' +
+    '<div class="overview"><div><h3>摄像头 · YOLO</h3><img id="simple-camera" alt="摄像头预览" hidden><p id="simple-eye"></p></div>' +
+    '<div><h3>最新变化与 OCR 区域</h3><canvas id="simple-heat" width="120" height="68"></canvas><p id="simple-region"></p></div></div>' +
+    '<details open><summary>监控窗口</summary><p>选中的窗口均参加监控，包括后台窗口。最小化或受保护窗口可能没有可读帧。</p><div class="voice-fields" id="simple-windows"></div></details>' +
+    '<p id="simple-health" role="status"></p><h3>信息流</h3><ol class="timeline" id="simple-log"></ol>';
+  const $ = id => panel.querySelector('#simple-' + id);
+  const model = createLocalModelClient(core);
+  const picked = new Set();
+  const frames = new Map();
+  const focus = new Map();
+  const errors = new Map();
+  const jobs = new Map();
+  const items = new Map();
+  const baseline = new Map();
+  const seen = new Map();
+  let desktop = {windows:[]}, phase = 'idle', generation = 0, active = false, latestInput, closedAt;
+  let analyzing = false, speaking = false, starting = false, sampleMs = 0, lastScan, batch = false;
+  let modelInFlight = false, eyePolling = false, scanning = false, nextScan = 0;
+  const lastVisual = new Map();
+  const phaseIs = token => active && phase === 'closed' && generation === token;
+  const note = message => {
+    const item = document.createElement('li');
+    item.textContent = new Date().toLocaleTimeString() + ' · ' + message;
+    $('log').prepend(item);
+    if ($('log').children.length > 40) $('log').lastChild.remove();
+  };
+  function health() {
+    const last = sampleMs ? '最近逐窗采样 ' + Math.round(sampleMs) + ' ms' + (sampleMs > 1000 ? '（超过 1 秒）' : '') : '目标采样间隔 500 ms';
+    $('health').textContent = [last, jobs.size+' 窗待识别', items.size+' 窗待播', analyzing?'识别中':'', speaking?'播报中':''].filter(Boolean).join(' · ');
+  }
+  function reset() {
+    generation++;
+    frames.clear(); errors.clear(); jobs.clear(); items.clear(); baseline.clear(); seen.clear(); lastVisual.clear();
+    speech.stop();
+  }
+  function setPhase(value) {
+    if (phase === value) return;
+    if (phase === 'closed') { reset(); lastScan = undefined; sampleMs = 0; }
+    phase = value;
+    $('state').textContent = PHASE[phase];
+    note(PHASE[phase]);
+  }
+  function reportError(key, message) {
+    if (errors.get(key) === message) return;
+    errors.set(key,message);
+    note(message);
+  }
+  async function windows(render) {
+    desktop = await core.invoke('simple_windows');
+    if (render) {
+      $('windows').replaceChildren(...desktop.windows.map(win => {
+        const label = document.createElement('label');
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.checked = picked.has(win.id);
+        check.onchange = () => {
+          if (check.checked) picked.add(win.id);
+          else {
+            picked.delete(win.id);
+            frames.delete(win.id); jobs.delete(win.id); items.delete(win.id);
+            baseline.delete(win.id); seen.delete(win.id);
+          }
+          health();
+        };
+        label.append(check, ' ', win.title, win.minimized?'（最小化）':'');
+        return label;
+      }));
+    }
+    const input = desktop.input;
+    if (!input || latestInput === input.stamp || !picked.has(input.window)) return;
+    latestInput = input.stamp;
+    const win = desktop.windows.find(win => win.id === input.window);
+    if (!win) return;
+    const [l,t,r,b] = win.rect;
+    const [x,y] = input.cursor;
+    if (x < l || x >= r || y < t || y >= b) return;
+    const recent = (focus.get(win.id) ?? []).filter(point => Date.now()-point.at < 90000);
+    recent.push({x:(x-l)*GRID[0]/(r-l),y:(y-t)*GRID[1]/(b-t),at:Date.now()});
+    focus.set(win.id,recent.slice(-24));
+  }
+  function interaction(id) {
+    const recent = (focus.get(id) ?? []).filter(point => Date.now()-point.at < 90000);
+    if (!recent.length) return null;
+    const rank = point => recent.filter(other => Math.abs(point.x-other.x)<14 && Math.abs(point.y-other.y)<10).length;
+    return [...recent].reverse().sort((a,b) => rank(b)-rank(a))[0];
+  }
+  function showHeat(context, region, title) {
+    const out = $('heat').getContext('2d');
+    out.drawImage(context.canvas,0,0);
+    for (let i=0;i<region.pixels.length;i++) if (region.pixels[i]) {
+      out.fillStyle = 'rgba(255,115,80,.42)';
+      out.fillRect(i%GRID[0],Math.floor(i/GRID[0]),1,1);
+    }
+    out.strokeStyle = '#c5ffd4';
+    const [l,t,r,b] = region.rect;
+    out.strokeRect(l+.5,t+.5,r-l-1,b-t-1);
+    $('region').textContent = title + (region.relevant?' · 鼠标活动附近':' · 帧差热点');
+  }
+  async function frameResult(frame, token, settings) {
+    const win = desktop.windows.find(win => win.id === frame.id);
+    const title = win?.title ?? '窗口 ' + frame.id;
+    if (frame.error) { frames.delete(frame.id); reportError(frame.id,title+' · '+frame.error); return; }
+    errors.delete(frame.id);
+    const image = await imageOf(frame.image);
+    if (!phaseIs(token) || !picked.has(frame.id)) return;
+    const small = canvas(...GRID).getContext('2d', {willReadFrequently:true});
+    small.drawImage(image,0,0,...GRID);
+    const current = small.getImageData(0,0,...GRID).data;
+    const previous = frames.get(frame.id);
+    frames.set(frame.id,{pixels:current,image});
+    if (!previous || previous.image.width !== image.width || previous.image.height !== image.height) return;
+    const point = interaction(frame.id);
+    const region = changedRegion(previous.pixels,current,point,settings.changeThreshold || 24);
+    if (!region) return;
+    showHeat(small,region,title);
+    const [l,t,r,b] = region.rect;
+    const x = l*image.width/GRID[0], y = t*image.height/GRID[1];
+    const width = (r-l)*image.width/GRID[0], height = (b-t)*image.height/GRID[1];
+    const crop = canvas(Math.ceil(width),Math.ceil(height));
+    const ctx = crop.getContext('2d');
+    const encode = source => {
+      ctx.drawImage(source,x,y,width,height,0,0,crop.width,crop.height);
+      return crop.toDataURL('image/png').split(',')[1];
+    };
+    const latest = jobs.get(frame.id);
+    jobs.set(frame.id,{id:frame.id,title,priority:region.relevant?2:0,at:latest?.at ?? performance.now(), area:region.count,
+      image:encode(image), previous:latest?.rect.join(',') === region.rect.join(',') ? latest.previous : encode(previous.image),
+      rect:region.rect});
+  }
+  function enqueue(job, lines) {
+    const remembered = seen.get(job.id) ?? new Map();
+    const now = performance.now();
+    for (const [key, at] of remembered) if (now-at > 120000) remembered.delete(key);
+    const item = items.get(job.id) ?? {...job, lines:new Map()};
+    for (const line of lines) {
+      const key = keyOf(line);
+      if (key && !remembered.has(key)) {
+        item.lines.set(key,line);
+        remembered.set(key,now);
+      }
+    }
+    while (remembered.size > 200) remembered.delete(remembered.keys().next().value);
+    seen.set(job.id,remembered);
+    if (item.lines.size) items.set(job.id,item);
+  }
+  async function analyze(token, settings) {
+    if (analyzing || batch || !phaseIs(token) || !jobs.size) return;
+    const job = choose(jobs.values());
+    jobs.delete(job.id);
+    analyzing = true;
+    health();
+    const started = performance.now();
+    const read = image => core.invoke('ocr_run',{source:'image',image,settings});
+    try {
+      const response = await read(job.image);
+      if (!phaseIs(token) || !picked.has(job.id)) return;
+      const lines = splitLines(response.text);
+      const rect = job.rect.join(',');
+      const earlier = baseline.get(job.id);
+      let previous = earlier?.rect === rect ? earlier.lines : null;
+      if (!previous && lines.length) previous = splitLines((await read(job.previous)).text);
+      if (!phaseIs(token) || !picked.has(job.id)) return;
+      baseline.set(job.id,{rect,lines});
+      const fresh = novelLines(lines, previous ?? []);
+      if (fresh.length) enqueue(job,fresh);
+      else if (!lines.length && job.area >= 85 && performance.now() - (lastVisual.get(job.id) ?? -Infinity) > 10000) {
+        lastVisual.set(job.id,performance.now());
+        const review = $('visual').checked
+          ? await modelDeadline(() => model.analyzeScreen(job.image, modelSettings()), 900)
+          : null;
+        if (phaseIs(token) && picked.has(job.id)) enqueue(job,[review?.summary ?? '画面发生变化，未识别到新增文字']);
+      }
+      if (phaseIs(token)) note(job.title+' · '+(fresh.length?fresh.length+' 行新增':'无新增文字')+' · OCR 流程 '+Math.round(performance.now()-started)+' ms');
+    } catch (error) { if (phaseIs(token)) note(job.title+' · 识别失败 '+error); }
+    finally {
+      analyzing = false;
+      health();
+      void analyze(generation, settings);
+      void play(generation);
+    }
+  }
+  function modelSettings() {
+    return {...loadLocalModelSettings(),think:false,outputTokens:64};
+  }
+  async function modelDeadline(request, ms) {
+    if (modelInFlight) return null;
+    modelInFlight = true;
+    const result = Promise.resolve().then(request).finally(() => { modelInFlight = false; });
+
+    let timer;
+    try { return await Promise.race([result.catch(() => null),new Promise(resolve => { timer = setTimeout(resolve,ms,null); })]); }
+    finally { clearTimeout(timer); }
+  }
+  async function play(token) {
+    if (speaking || !phaseIs(token) || !items.size) return;
+    const item = choose(items.values());
+    items.delete(item.id);
+    speaking = true;
+    health();
+    try {
+      const all = [...item.lines.values()];
+      const lines = [];
+      let remaining = 44;
+      while (all.length && remaining > 5) {
+        const chars = Array.from(all.shift());
+        lines.push(chars.slice(0,remaining).join(''));
+        if (chars.length > remaining) all.unshift(chars.slice(remaining).join(''));
+        remaining -= chars.length + 1;
+      }
+      const rawText = lines.join('。');
+      if (all.length) {
+        item.lines = new Map(all.map(line => [keyOf(line),line]));
+        item.eligibleAt = performance.now();
+        items.set(item.id,item);
+      }
+      let text = rawText;
+      if ($('summary').checked) {
+        const result = await modelDeadline(() => model.summarize('用不超过20个中文字概述：'+rawText,modelSettings()),750);
+        if (result?.summary) text = clip(result.summary,30);
+      }
+      if (!phaseIs(token) || !picked.has(item.id)) return;
+      await speech.play(clip(item.title,12)+'。'+text, () => {
+        note(item.title+' · 开始播放 · 检测至播放 '+Math.round(performance.now()-item.at)+' ms');
+      }, () => phaseIs(token));
+    } catch (error) { if (phaseIs(token)) note('播报失败 · '+error); }
+    finally {
+      speaking = false;
+      health();
+      void play(generation);
+    }
+  }
+  async function eyeTick() {
+    if (!active || eyePolling) return;
+    eyePolling = true;
+    try {
+      const report = await core.invoke('gaze_snapshot');
+      if (!active) return;
+      if (report.previewJpeg) {
+        const source = 'data:image/jpeg;base64,' + report.previewJpeg;
+        if ($('camera').getAttribute('src') !== source) $('camera').src = source;
+        $('camera').hidden = false;
+      }
+      $('eye').textContent = (report.eyeState ?? 'unknown')+' · '+(report.confidence == null?'—':Math.round(report.confidence*100)+'%');
+      if (report.error) reportError('camera',report.error);
+      if (report.running && report.eyeState === 'closed') closedAt ??= performance.now();
+      else closedAt = undefined;
+      const next = closedAt && performance.now()-closedAt >= 250?'closed':report.running && report.eyeState === 'open'?'open':'unknown';
+      const release = phase === 'closed' && next !== 'closed';
+      setPhase(next);
+      if (release) void core.invoke('simple_frames',{windows:[]}).catch(error=>reportError('release',String(error)));
+    } catch (error) {
+      closedAt = undefined;
+      reportError('camera',String(error));
+      if (phase === 'closed') void core.invoke('simple_frames',{windows:[]}).catch(()=>{});
+      setPhase('unknown');
+    } finally {
+      eyePolling = false;
+    }
+  }
+  async function tick() {
+    if (!active || scanning || performance.now() < nextScan) return;
+    scanning = true;
+    nextScan = performance.now() + TICK;
+    try {
+      await windows(false);
+      if (!active || phase !== 'closed') return;
+      const token = generation;
+      const sampleStart = performance.now();
+      const results = await core.invoke('simple_frames',{windows:[...picked]});
+      sampleMs = lastScan === undefined?performance.now()-sampleStart:performance.now()-lastScan;
+      lastScan = performance.now();
+      if (!phaseIs(token)) return;
+      const settings = localSettings('eye-scheduler.ocr-settings');
+      batch = true;
+      try { for (const frame of results) await frameResult(frame,token,settings); }
+      finally { batch = false; }
+      void analyze(token,settings);
+      void play(token);
+      health();
+    } catch (error) {
+      reportError('scan','监控错误 · '+error);
+      closedAt = undefined;
+      if (active && phase === 'closed') { setPhase('unknown'); await core.invoke('simple_frames',{windows:[]}).catch(()=>{}); }
+    } finally {
+      scanning = false;
+    }
+  }
+  async function stop() {
+    active = false;
+    nextScan = 0;
+    closedAt = undefined;
+    lastScan = undefined;
+    if (phase === 'closed') setPhase('idle');
+    else { reset(); setPhase('idle'); }
+    $('camera').hidden = true;
+    $('camera').removeAttribute('src');
+    await Promise.allSettled([core.invoke('simple_frames',{windows:[]}),core.invoke('gaze_stop')]);
+    $('start').disabled = false;
+    $('stop').disabled = true;
+    health();
+  }
+  $('refresh').onclick = () => windows(true).catch(error=>note(String(error)));
+  $('start').onclick = async () => {
+    if (active || starting) return;
+    starting = true;
+    $('start').disabled = true;
+    try {
+      await windows(true);
+      if (!picked.size) { note('请先选择至少一个窗口。'); return; }
+      const settings = localSettings('eyescheduler-gaze-settings');
+      const devices = await core.invoke('gaze_devices');
+      const cameraId = devices.find(device => device.id === settings.cameraId)?.id ?? devices[0]?.id;
+      if (!cameraId) throw new Error('未发现摄像头');
+      await core.invoke('gaze_start',{cameraId, confidence:settings.confidence ?? .5,sampleHz:Math.max(5,settings.sampleHz ?? 8),preview:true});
+      active = true;
+      $('stop').disabled = false;
+      setPhase('unknown');
+      void core.invoke('ocr_status').catch(()=>{});
+      void speech.prepare('桌面监控已就绪。').catch(()=>{});
+      void eyeTick();
+      void tick();
+    } catch (error) { note('启动失败 · '+error); }
+    finally { starting = false; $('start').disabled = active; }
+  };
+  $('stop').onclick = () => { $('stop').disabled = true; void stop(); };
+  $('state').textContent = PHASE.idle;
+  if (!core) $('start').disabled = $('refresh').disabled = true;
+  return {open:()=>core && windows(true).catch(error=>note(String(error))), busy:()=>active && phase === 'closed', running:()=>active || starting, clock:()=>{ if (active) { void eyeTick(); void tick(); } }};
+}

@@ -288,7 +288,7 @@ export function mountGaze(panel, core) {
   if (core) void poll(generation);
   return (visible) => {
     if (visible && !active) void activate();
-    if (!visible) {
+    if (!visible && active) {
       active = false;
       if (summary?.running && !summary.calibrated && !pending) void command('stop');
     }

@@ -2,7 +2,8 @@ param([string]$Distribution)
 
 $ErrorActionPreference = 'Stop'
 if (!$Distribution) {
-    $Distribution = if ((Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-camera.exe')) -or
+    $Distribution = if ((Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-simple.exe')) -or
+        (Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-camera.exe')) -or
         (Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-modules.exe')) -or
         (Test-Path (Join-Path $PSScriptRoot 'EyeScheduler-preview.exe'))) {
         $PSScriptRoot
@@ -11,7 +12,7 @@ if (!$Distribution) {
     }
 }
 $root = (Resolve-Path -LiteralPath $Distribution).Path
-$build = @('EyeScheduler-camera.exe', 'EyeScheduler-modules.exe', 'EyeScheduler-preview.exe', 'eye-scheduler.exe') |
+$build = @('EyeScheduler-simple.exe', 'EyeScheduler-camera.exe', 'EyeScheduler-modules.exe', 'EyeScheduler-preview.exe', 'eye-scheduler.exe') |
     ForEach-Object { Get-Item -LiteralPath (Join-Path $root $_) -ErrorAction SilentlyContinue } |
     Sort-Object LastWriteTimeUtc -Descending |
     Select-Object -First 1

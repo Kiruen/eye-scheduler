@@ -75,3 +75,19 @@ Copy-Item src-tauri/target/release/eye-scheduler.exe dist/eye-scheduler.exe
 ## 168 主机运行
 
 在 168 的交互式 Windows 桌面中，从 `C:\Projects\Capable\eye-scheduler\dist` 运行 `start-local.ps1`。脚本复用已运行并加载 Qwen3.5 2B 的本机 Ollama，或启动发布目录中的便携运行时，再打开 EyeScheduler。
+
+## 简化模式
+
+在左侧打开 **简化模式**，勾选要监控的窗口并启动摄像头。摄像头沿用 YOLO 页保存的设备与检测阈值。闭眼持续达到约 250 ms 后进入监控，睁眼或检测不到眼睛时结束本轮采集、清除待播并停止播报。
+
+- 每 500 ms 尝试轮询选定窗口的独立 WGC 会话。窗口可在后台或被其他窗口遮挡，最小化及受保护窗口可能没有可读帧。初始帧只作本轮基准。
+- 每个窗口各自寻找变化热区。近期鼠标活动密集区域优先，画面面板可查看热力和 OCR 框。PP-OCR 对比前后文字，播报队列按照窗口聚合新增行，已识别内容去重。当前语音播放结束后再决定下一窗口。
+- 两项本机 Qwen 选项默认关闭。文字摘要等待预算 750 ms，超时回退到原文字。显著的无文字变化可用视觉模型描述，等待预算 900 ms，超时播报简短的变化提醒。模型、窗口文字和图像均走本机运行路径。
+- 日志显示采样间隔、识别耗时、待处理窗口数、检测到播放开始的耗时。500 ms 是调度间隔，实际节奏取决于设备、窗口数量、模型预热和已有播报。
+
+验证命令：
+
+```powershell
+node --test scripts/simple.test.mjs
+cargo test --locked --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol background_capture_smoke -- --ignored --nocapture
+```
