@@ -456,11 +456,10 @@ function synthesizeSpeech(text, warmUp = false) {
   });
 }
 async function playSimpleSpeech(text, started, valid, playAfter = 0) {
-  if (!valid()) return;
+  if (!valid()) return {finished:false,position:0};
   if (systemVoice()) {
     started();
-    const finished = await core.invoke('speak_system',{text,...voiceOutput()});
-    return finished ? 'ended' : 'pause';
+    return core.invoke('speak_system',{text,...voiceOutput()});
   }
   stopSpeech(false);
   const generation = speechGeneration;
@@ -468,7 +467,7 @@ async function playSimpleSpeech(text, started, valid, playAfter = 0) {
   try {
     const bytes = await synthesizeSpeech(text);
     if (playAfter > performance.now()) await new Promise(resolve => setTimeout(resolve,playAfter-performance.now()));
-    if (generation !== speechGeneration || !valid()) return;
+    if (generation !== speechGeneration || !valid()) return {finished:false,position:0};
     const url = URL.createObjectURL(new Blob([bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes)], {type:'audio/wav'}));
     const clip = audio = new Audio(url);
     clip.volume = Number($('#voice-volume').value) / 100;
@@ -478,7 +477,14 @@ async function playSimpleSpeech(text, started, valid, playAfter = 0) {
       });
       await clip.play();
       if (generation === speechGeneration && valid()) started();
-      return await end;
+      const state = await end;
+      const progress = state === 'ended' ? Array.from(text).length : Math.floor(
+        Array.from(text).length * Math.min(1, clip.currentTime / (clip.duration || 1)));
+      const spoken = Array.from(text).slice(0, progress).join('');
+      const boundary = [...spoken.matchAll(/[，。！？；：、,.!?;:\s]/gu)].at(-1)?.index;
+      const position = state === 'ended' ? Array.from(text).length :
+        boundary == null ? progress : Array.from(spoken.slice(0,boundary+1)).length;
+      return {finished:state === 'ended' && generation === speechGeneration, position};
     } finally { URL.revokeObjectURL(url); }
   } finally { if (generation === speechGeneration) speechBusy = false; }
 }
@@ -494,9 +500,9 @@ async function speak(text) {
   put('#speech-notice', status);
   try {
     if (system) {
-      const finished = await core.invoke('speak_system',{text,...voiceOutput()});
+      const progress = await core.invoke('speak_system',{text,...voiceOutput()});
       if (generation === speechGeneration) {
-        put('#voice-status', finished ? 'Windows 系统 TTS 播放完成' : '已停止播放');
+        put('#voice-status', progress.finished ? 'Windows 系统 TTS 播放完成' : '已停止播放');
         put('#speech-notice', '');
       }
       return;

@@ -210,7 +210,15 @@ unsafe fn readable_text(item: &IUIAutomationElement, anchored: bool) -> Option<S
             .ok()
     } else if kind == UIA_TextControlTypeId
         || kind == UIA_HyperlinkControlTypeId
-        || (anchored && (kind == UIA_ButtonControlTypeId || kind == UIA_CheckBoxControlTypeId))
+        || (anchored
+            && (kind == UIA_ButtonControlTypeId
+                || kind == UIA_CheckBoxControlTypeId
+                || kind == UIA_RadioButtonControlTypeId
+                || kind == UIA_MenuItemControlTypeId
+                || kind == UIA_TabItemControlTypeId
+                || kind == UIA_ListItemControlTypeId
+                || kind == UIA_TreeItemControlTypeId
+                || kind == UIA_ComboBoxControlTypeId))
     {
         item.CurrentName().ok().map(|text| text.to_string())
     } else {

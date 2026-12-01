@@ -46,6 +46,7 @@ export function createLocalModelClient(core) {
     captureScreen: (settings = loadLocalModelSettings()) => invoke('capture_model_screen', {settings}),
     summarize: (text, settings = loadLocalModelSettings()) => invoke('summarize_ocr', {text, settings}),
     analyzeScreen: (imagePng, settings = loadLocalModelSettings()) => invoke('analyze_screen', {imagePng, settings}),
+    describeRegion: (imagePng, settings = loadLocalModelSettings()) => invoke('describe_region', {imagePng, settings}),
   };
 }
 

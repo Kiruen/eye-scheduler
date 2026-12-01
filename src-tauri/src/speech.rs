@@ -47,6 +47,13 @@ impl SystemVoice {
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechProgress {
+    finished: bool,
+    position: usize,
+}
+
 enum CueRequest {
     Eye(bool, u8, i32, SystemVoice, u64),
     Screen(
@@ -55,7 +62,7 @@ enum CueRequest {
         i32,
         SystemVoice,
         u64,
-        mpsc::Sender<Result<bool, String>>,
+        mpsc::Sender<Result<SpeechProgress, String>>,
     ),
 }
 static SYSTEM_SPEECH_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -76,15 +83,16 @@ fn queue_system_speech(
     volume: u8,
     speed: Option<f64>,
     system_voice: Option<SystemVoice>,
-) -> Result<mpsc::Receiver<Result<bool, String>>, String> {
+) -> Result<mpsc::Receiver<Result<SpeechProgress, String>>, String> {
     eye_cue_prepare();
     let (done, completion) = mpsc::channel();
+    let text = text.chars().take(100).collect::<String>();
     let generation = SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire);
     EYE_CUE_WORKER
         .get()
         .ok_or("Windows SAPI unavailable")?
         .send(CueRequest::Screen(
-            text.chars().take(100).collect(),
+            text,
             volume,
             system_rate(speed),
             system_voice.unwrap_or_default(),
@@ -101,9 +109,12 @@ pub async fn speak_system(
     volume: u8,
     speed: Option<f64>,
     system_voice: Option<SystemVoice>,
-) -> Result<bool, String> {
+) -> Result<SpeechProgress, String> {
     if text.trim().is_empty() || volume == 0 {
-        return Ok(true);
+        return Ok(SpeechProgress {
+            finished: true,
+            position: text.chars().count(),
+        });
     }
     let completion = queue_system_speech(text, volume, speed, system_voice)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -231,10 +242,13 @@ fn system_cue_worker(receiver: mpsc::Receiver<CueRequest>) {
                     (text, volume, rate, requested, None, generation, Some(done))
                 }
             };
-            let result: Result<bool, String> = (|| {
+            let result: Result<SpeechProgress, String> = (|| {
                 let canceled = || SYSTEM_SPEECH_GENERATION.load(Ordering::Acquire) != generation;
                 if canceled() {
-                    return Ok(false);
+                    return Ok(SpeechProgress {
+                        finished: false,
+                        position: 0,
+                    });
                 }
                 if selected != Some(requested) {
                     match requested.select(&voice) {
@@ -255,7 +269,7 @@ fn system_cue_worker(receiver: mpsc::Receiver<CueRequest>) {
                     .map_err(|error| error.to_string())?;
                 voice.SetRate(rate).map_err(|error| error.to_string())?;
                 voice
-                    .Speak(&BSTR::from(text), SVSFlagsAsync)
+                    .Speak(&BSTR::from(text.as_str()), SVSFlagsAsync)
                     .map_err(|error| error.to_string())?;
                 while voice
                     .WaitUntilDone(25)
@@ -264,11 +278,26 @@ fn system_cue_worker(receiver: mpsc::Receiver<CueRequest>) {
                     == 0
                 {
                     if canceled() {
+                        let position = voice
+                            .Status()
+                            .ok()
+                            .and_then(|status| status.InputWordPosition().ok())
+                            .unwrap_or(0)
+                            .max(0) as usize;
+                        let utf16: Vec<u16> = text.encode_utf16().collect();
+                        let end = position.min(utf16.len());
+                        let position = String::from_utf16_lossy(&utf16[..end]).chars().count();
                         let _ = voice.Speak(&BSTR::default(), SVSFPurgeBeforeSpeak);
-                        return Ok(false);
+                        return Ok(SpeechProgress {
+                            finished: false,
+                            position,
+                        });
                     }
                 }
-                Ok(!canceled())
+                Ok(SpeechProgress {
+                    finished: true,
+                    position: text.chars().count(),
+                })
             })();
             if let Some(done) = completion {
                 let _ = done.send(result);
@@ -610,10 +639,13 @@ fn system_screen_audio_interrupts_and_accepts_new_speech() {
     assert!(matches!(reading.try_recv(), Err(mpsc::TryRecvError::Empty)));
     let interrupted = std::time::Instant::now();
     stop_system_speech();
-    assert!(!reading
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap()
-        .unwrap());
+    assert!(
+        !reading
+            .recv_timeout(Duration::from_millis(500))
+            .unwrap()
+            .unwrap()
+            .finished
+    );
     println!(
         "SAPI cancellation acknowledged after {:?}",
         interrupted.elapsed()
@@ -634,5 +666,10 @@ fn system_screen_audio_interrupts_and_accepts_new_speech() {
         Some(SystemVoice::Huihui),
     )
     .unwrap();
-    assert!(next.recv_timeout(Duration::from_secs(12)).unwrap().unwrap());
+    assert!(
+        next.recv_timeout(Duration::from_secs(12))
+            .unwrap()
+            .unwrap()
+            .finished
+    );
 }

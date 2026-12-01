@@ -400,7 +400,7 @@ fn main() {
             mode, scenario, replay, wake, snapshot, pin_dashboard, probe,
             speech::synthesize, speech::eye_cue, speech::eye_cue_prepare, speech::speak_system, speech::stop_system_speech, uia_listen, windows_listen,
             local_model::summarize_ocr, local_model::analyze_screen,
-            local_model::local_model_status, local_model::capture_model_screen,
+            local_model::local_model_status, local_model::capture_model_screen, local_model::describe_region,
             jev::jev_status, jev::jev_preview, jev::jev_advise,
             gaze::gaze_start, gaze::gaze_stop, gaze::gaze_snapshot, gaze::gaze_calibrate,
             gaze::gaze_check, gaze::gaze_test, gaze::gaze_devices, ocr_run, ocr_status,

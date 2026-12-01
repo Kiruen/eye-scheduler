@@ -73,6 +73,37 @@ export function novelLines(current, previous) {
   });
 }
 
+function bigramSimilarity(a, b) {
+  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+  const counts = new Map();
+  for (let i = 0; i < a.length - 1; i++) {
+    const pair = a.slice(i, i + 2);
+    counts.set(pair, (counts.get(pair) ?? 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const pair = b.slice(i, i + 2);
+    const left = counts.get(pair) ?? 0;
+    if (left > 0) {
+      counts.set(pair, left - 1);
+      overlap++;
+    }
+  }
+  return (2 * overlap) / (a.length - 1 + b.length - 1);
+}
+
+export function skipSpokenLines(lines, history) {
+  const unique = novelLines(lines, history);
+  const keys = history.map(keyOf).filter(Boolean);
+  return unique.filter(line => {
+    const key = keyOf(line);
+    if (!key) return false;
+    return !keys.some(old =>
+      (old.length >= 8 && old.includes(key))
+      || (old.length >= 8 && key.length >= 8 && bigramSimilarity(old, key) >= 0.85));
+  });
+}
+
 export function distanceToBox(box, point) {
   if (!Array.isArray(box) || !box.length) return Infinity;
   const xs = box.map(vertex => vertex[0]), ys = box.map(vertex => vertex[1]);
@@ -149,7 +180,7 @@ export async function preferSystemText(system, ocr, budget = 220) {
 export function mountSimple(panel, core, speech) {
   panel.innerHTML = '<div class="section-heading"><div><h2>简化模式</h2><p>自动发现桌面窗口，闭眼时监控热点并排队播报。</p></div><output class="pill" id="simple-state"></output></div>' +
     '<div class="voice-fields"><button id="simple-start">启动摄像头与监控</button><button id="simple-stop" disabled>停止</button><label>摄像头 <select id="simple-device"><option value="">正在检测设备…</option></select></label>' +
-    '<label><input type="checkbox" id="simple-summary"> 本地 LLM 摘要</label><label><input type="checkbox" id="simple-visual"> 本地视觉 LLM 分析无文字热点</label></div>' +
+    '<label><input type="checkbox" id="simple-eye-announcements"> 播报睁闭眼状态</label><label><input type="checkbox" id="simple-summary"> 本地 LLM 摘要</label><label><input type="checkbox" id="simple-visual" checked> 本地视觉 LLM 兜底</label></div>' +
     '<details><summary>检测参数</summary><form id="simple-config" class="voice-fields">' +
     '<label>YOLO 置信度 <input name="confidence" type="number" min=".25" max=".95" step=".01" required></label>' +
     '<label>闭眼比例上限 <input name="closedMax" type="number" min=".04" max=".22" step=".01" required></label>' +
@@ -175,18 +206,22 @@ export function mountSimple(panel, core, speech) {
   const focus = new Map();
   const errors = new Map();
   const jobs = new Map();
+  const visionQueue = [];
   const items = new Map();
   const baseline = new Map();
   const seen = new Map();
   let desktop = {windows:[]}, phase = 'idle', generation = 0, active = false, latestInput, closedAt, lastClosedEvidence, firstContext, closedEntered, openAt, latestClick, pendingClick, pointerFocus, lastClock;
-  let analyzing = false, speaking = false, starting = false, sampleMs = 0, lastScan, batch = false;
+  let speaking = false, starting = false, sampleMs = 0, lastScan, batch = false;
   let session = 0;
   let modelInFlight = false, previewPolling = false, lastPreviewCheck = -Infinity, lastObservation = -Infinity, scanning = false, nextScan = 0;
+  let activeAnalyses = 0, currentSpeech, clickGate = false, pendingHover, lastHoverKey = '', lastHoverAt = -Infinity, sweepCursor = 0;
   const lastVisual = new Map();
   let readiness = '';
-  let ocrInFlight;
   let cueUntil = 0;
   let lastEye, announcement, mutedRound = false, audible = false, firstReadSent = false;
+  const spoken = new Map();
+  $('eye-announcements').checked = localStorage.getItem('eyescheduler-eye-announcements') !== 'false';
+  $('eye-announcements').onchange = () => localStorage.setItem('eyescheduler-eye-announcements', String($('eye-announcements').checked));
   $('cue').value = localStorage.getItem('eyescheduler-eye-cue') === 'native' ? 'native' : 'system';
   $('cue').onchange = () => localStorage.setItem('eyescheduler-eye-cue', $('cue').value);
   const phaseIs = token => active && phase === 'closed' && !mutedRound && generation === token;
@@ -199,34 +234,50 @@ export function mountSimple(panel, core, speech) {
   };
   function health() {
     const last = sampleMs ? '最近逐窗采样 ' + Math.round(sampleMs) + ' ms' + (sampleMs > 1000 ? '（超过 1 秒）' : '') : '目标采样间隔 500 ms';
-    $('health').textContent = [last, readiness, jobs.size+' 窗待识别', items.size+' 窗待播', analyzing?'识别中':'', speaking?'播报中':''].filter(Boolean).join(' · ');
+    $('health').textContent = [last, readiness, jobs.size+' 窗待识别', items.size+' 窗待播', activeAnalyses?'识别中 ×'+activeAnalyses:'', speaking?'播报中':''].filter(Boolean).join(' · ');
   }
   function reset(stopAudio = true) {
     generation++;
     frames.clear(); errors.clear(); jobs.clear(); items.clear(); baseline.clear(); seen.clear(); lastVisual.clear();
     pendingClick = undefined;
-    if (stopAudio) speech.stop();
+    pendingHover = undefined;
+    lastHoverKey = '';
+    sweepCursor = 0;
+    clickGate = false;
+    if (stopAudio) void speech.cancel();
+  }
+  function interruptSpeech(reason) {
+    if (currentSpeech) {
+      currentSpeech.interruptedBy = reason;
+      void speech.cancel();
+      return currentSpeech.done;
+    }
+    if (announcement) {
+      announcement = undefined;
+      void speech.cancel();
+    }
+    return Promise.resolve();
   }
   function setPhase(value) {
     if (phase === value) return;
-    if (phase === 'closed') { reset(stopOnEyeTransition(value,audible)); lastScan = undefined; sampleMs = 0; }
-    else if (announcement) speech.stop();
+    const cancelCurrent = phase === 'closed' || !!announcement;
+    if (phase === 'closed') { reset(false); lastScan = undefined; sampleMs = 0; }
+    if (cancelCurrent) void interruptSpeech(value === 'unknown' ? 'no-face' : 'eye-open');
     announcement = undefined;
     phase = value;
+    if (value === 'unknown') lastEye = undefined;
     $('state').textContent = PHASE[phase];
     note(PHASE[phase]);
     if (value === 'closed') { mutedRound = false; firstContext = null; firstReadSent = false; closedEntered = closedAt ?? performance.now(); nextScan = 0; }
     if (value !== 'closed' && value !== 'open') return;
     const line = eyeAnnouncement(lastEye, value);
     lastEye = value;
-    if (!active || !line) return;
-    if (value === 'open') {
-      reset(false);
-      const token = generation;
-      void Promise.resolve(speech.cancel()).then(() => {
-        if (active && phase === 'open' && generation === token) void announceEye(line);
-      });
-    } else void announceEye(line);
+    if (!active || !line || !$('eye-announcements').checked) return;
+    const token = generation;
+    const announce = () => {
+      if (active && phase === value && generation === token) void announceEye(line);
+    };
+    announce();
   }
   async function announceEye(line) {
     const marker = {};
@@ -289,7 +340,15 @@ export function mountSimple(panel, core, speech) {
     }
     const input = desktop.input;
     const hovered = monitored.has(input?.pointerWindow) && pointInWindow(input.pointerWindow,input.cursor);
-    if (hovered) pointerFocus = {id:input.pointerWindow,point:hovered};
+    if (hovered) {
+      pointerFocus = {id:input.pointerWindow,point:hovered};
+      const hoverKey = input.pointerWindow+':'+Math.floor(hovered.x/6)+':'+Math.floor(hovered.y/5);
+      if (phase === 'closed' && !clickGate && hoverKey !== lastHoverKey && performance.now()-lastHoverAt >= 250) {
+        lastHoverKey = hoverKey;
+        lastHoverAt = performance.now();
+        pendingHover = {id:input.pointerWindow,point:hovered,key:hoverKey,at:lastHoverAt};
+      }
+    }
     const click = desktop.click;
     if (click && click.sequence !== latestClick) {
       if (latestClick !== undefined && phase === 'closed' && monitored.has(click.window)) {
@@ -297,6 +356,9 @@ export function mountSimple(panel, core, speech) {
         if (point) {
           pendingClick = {id:click.window,point,sequence:click.sequence,at:performance.now()};
           pointerFocus = {id:click.window,point};
+          pendingHover = undefined;
+          clickGate = true;
+          void interruptSpeech('click');
         }
       }
       latestClick = click.sequence;
@@ -327,7 +389,9 @@ export function mountSimple(panel, core, speech) {
     if (!frame) {
       if (performance.now()-click.at > 1200) {
         pendingClick = undefined;
+        clickGate = false;
         note('点击窗口暂未返回可读画面');
+        void play(generation);
       }
       return;
     }
@@ -338,6 +402,7 @@ export function mountSimple(panel, core, speech) {
     for (const [key, job] of jobs) if (job.click) jobs.delete(key);
     queueRegion(click.id,title,frame.image,null,region,'click',click.point);
     note(title+' · 读取点击位置周边');
+    void analyze(generation,localSettings('eye-scheduler.ocr-settings'));
   }
   function interaction(id) {
     if (phase === 'closed' && pointerFocus?.id === id) return pointerFocus.point;
@@ -374,6 +439,14 @@ export function mountSimple(panel, core, speech) {
     const regions = previous?.image.width === image.width && previous.image.height === image.height
       ? changedRegions(previous.pixels,current,point,settings.changeThreshold || 24) : [];
     if (regions.length) showHeat(small,regions[0],title);
+    if (pendingHover?.id === frame.id && !clickGate) {
+      const hover = pendingHover;
+      pendingHover = undefined;
+      const {x,y} = hover.point;
+      const region = {rect:[Math.max(0,x-38),Math.max(0,y-20),Math.min(GRID[0],x+38),Math.min(GRID[1],y+20)],relevant:true};
+      queueRegion(frame.id,title,image,null,region,'hover:'+hover.key,hover.point);
+      void analyze(token,settings);
+    }
     if (firstContext?.id === frame.id && !firstContext.queued) {
       firstContext.queued = true;
       const {x,y} = firstContext.point;
@@ -406,10 +479,16 @@ export function mountSimple(panel, core, speech) {
     ];
     const bounds = win ? [...screen(l,t), ...screen(r,b)] : null;
     const anchor = win && pointer ? screen(pointer.x+.5,pointer.y+.5) : null;
+    const imageData = encode(image);
+    const scale = Math.min(1,512/crop.width,512/crop.height);
+    const compact = canvas(Math.max(1,Math.round(crop.width*scale)),Math.max(1,Math.round(crop.height*scale)));
+    compact.getContext('2d').drawImage(crop,0,0,compact.width,compact.height);
+    const llmImage = compact.toDataURL('image/png').split(',')[1];
     const key = id+':'+cell;
     const latest = jobs.get(key);
-    jobs.set(key,{key,id,title,context:!previous,initial:cell === 'context',click:cell === 'click',priority:cell === 'click'?9:!previous?6:region.relevant?2:Number(id === desktop.input?.window),
-      at:latest?.at ?? performance.now(), bounds, anchor, area:region.count ?? 0, image:encode(image),
+    const sweep = cell.startsWith('sweep:');
+    jobs.set(key,{key,id,title,context:!previous && !sweep,initial:cell === 'context',click:cell === 'click',priority:cell === 'click'?9:sweep?0:!previous?6:region.relevant?2:Number(id === desktop.input?.window),
+      at:latest?.at ?? performance.now(), bounds, anchor, area:region.count ?? 0, image:imageData, llmImage,
       pointer:pointer ? [(pointer.x-l)/(r-l)*crop.width,(pointer.y-t)/(b-t)*crop.height] : null,
       previous:!previous?null:latest?.rect.join(',') === region.rect.join(',') ? latest.previous : encode(previous),
       rect:region.rect});
@@ -428,102 +507,223 @@ export function mountSimple(panel, core, speech) {
       : interaction(window.id) ?? {x:GRID[0]/2,y:GRID[1]/2};
     return {id:window.id,point,queued:false,at:performance.now()};
   }
+  function spokenLines(id) {
+    const lines = spoken.get(id);
+    if (!lines) return [];
+    const now = performance.now();
+    for (const [key,entry] of lines) {
+      const at = typeof entry === 'number' ? entry : entry.at;
+      if (now-at > 120000) lines.delete(key);
+    }
+    return [...lines.values()];
+  }
+  function rememberSpoken(id, text) {
+    const lines = spoken.get(id) ?? new Map();
+    const now = performance.now();
+    for (const line of splitLines(text)) {
+      const key = keyOf(line);
+      if (key) lines.set(key,{text:line,at:now});
+    }
+    for (const [key,value] of lines) {
+      if (typeof value === 'number') lines.set(key,{text:key,at:value});
+      else if (now-value.at > 120000) lines.delete(key);
+    }
+    while (lines.size > 300) lines.delete(lines.keys().next().value);
+    spoken.set(id,lines);
+  }
+  function spokenText(id) {
+    return spokenLines(id).map(item => item.text);
+  }
+  function removeSpokenOverlap(id, lines) {
+    return skipSpokenLines(lines, spokenText(id));
+  }
+  function removeQueuedOverlap(id, lines) {
+    const queued = items.get(id);
+    if (!queued) return lines;
+    const existing = [...queued.urgentLines.values(),...queued.modelLines.values(),...queued.lines.values()];
+    const keys = existing.map(keyOf).filter(Boolean);
+    return novelLines(lines,existing).filter(line => {
+      const key = keyOf(line);
+      return key && !keys.some(old => old.length >= 6 && old.includes(key));
+    });
+  }
+  function scheduleVision(job, token, deliver) {
+    if (!$('visual').checked) return;
+    const index = visionQueue.findIndex(item => item.job.key === job.key);
+    const entry = {job,token,deliver,queuedAt:performance.now()};
+    if (index >= 0) visionQueue[index] = entry;
+    else visionQueue.push(entry);
+    if (visionQueue.length > 16) {
+      const droppable = visionQueue.map((item,index) => ({item,index}))
+        .filter(({item}) => !item.job.click)
+        .sort((a,b) => a.item.job.priority-b.item.job.priority || a.item.job.at-b.item.job.at);
+      if (droppable.length) visionQueue.splice(droppable[0].index,1);
+    }
+    void drainVisionQueue();
+  }
+  async function drainVisionQueue() {
+    if (modelInFlight) return;
+    while (!modelInFlight && visionQueue.length) {
+      const now = performance.now();
+      const index = visionQueue.map((item,index) => ({item,index}))
+        .filter(({item}) => phaseIs(item.token) && monitored.has(item.job.id) && $('visual').checked)
+        .sort((a,b) => Number(b.item.job.click)-Number(a.item.job.click)
+          || (b.item.job.priority-a.item.job.priority)*5000
+          || a.item.queuedAt-b.item.queuedAt)[0]?.index;
+      if (index === undefined) { visionQueue.length = 0; return; }
+      const [entry] = visionQueue.splice(index,1);
+      if (!entry.job.click && now-entry.queuedAt > 5000) continue;
+      modelInFlight = true;
+      let result = null;
+      try { result = await model.describeRegion(entry.job.llmImage,modelSettings()).catch(() => null); }
+      finally { modelInFlight = false; }
+      if (phaseIs(entry.token) && monitored.has(entry.job.id) && $('visual').checked) {
+        void Promise.resolve().then(() => entry.deliver(result)).catch(() => {});
+      }
+    }
+  }
   function enqueue(job, lines) {
+    if (job.click) clickGate = false;
     if (lines.length && (job.initial || job.context)) firstReadSent = true;
     const remembered = seen.get(job.id) ?? new Map();
     const now = performance.now();
     for (const [key, at] of remembered) if (now-at > 120000) remembered.delete(key);
-    const item = items.get(job.id) ?? {...job, lines:new Map()};
-    const immediate = new Map();
+    const basePriority = job.click || job.model ? job.basePriority ?? 1 : job.priority ?? 0;
+    const item = items.get(job.id) ?? {...job, priority:basePriority, normalPriority:basePriority,
+      urgentLines:new Map(), modelLines:new Map(), lines:new Map()};
+    item.title = job.title;
+    item.at = Math.min(item.at ?? now, job.at ?? now);
+    item.normalPriority = Math.max(item.normalPriority ?? 0,basePriority);
+    item.priority = Math.max(item.priority ?? 0,job.click?9:job.model?8:item.normalPriority);
+    item.context ||= job.context;
+    item.click ||= job.click;
+    if (job.click) item.urgentSource = job.source ?? 'OCR';
+    else if (job.model) item.modelSource = 'LLM';
+    else item.source = job.source ?? item.source ?? 'OCR';
+    const destination = job.click ? item.urgentLines : job.model ? item.modelLines : item.lines;
+    const added = new Map();
     for (const line of lines) {
       const key = keyOf(line);
-      if (key && (job.click || !remembered.has(key))) {
-        (job.click ? immediate : item.lines).set(key,line);
+      if (!key) continue;
+      const alreadyQueued = [...item.urgentLines, ...item.modelLines, ...item.lines].some(([queued]) => queued === key);
+      if (job.click || job.model || (!remembered.has(key) && !alreadyQueued)) {
+        added.set(key,line);
         remembered.set(key,now);
+        if (!job.click) destination.set(key,line);
       }
     }
-    if (immediate.size) {
-      item.lines = new Map([...immediate, ...[...item.lines].filter(([key]) => !immediate.has(key))]);
-      item.priority = job.priority;
-      item.summary = undefined;
+    if (job.click && added.size) {
+      const remaining = [...item.urgentLines].filter(([key]) => !added.has(key));
+      item.urgentLines = new Map([...added, ...remaining]);
+    }
+    if (job.model) {
+      for (const placeholder of ['画面发生变化，未识别到新增文字','画面发生变化，正在分析局部内容',
+        '鼠标周边暂时没有可读文字，我会继续关注热点']) item.lines.delete(keyOf(placeholder));
     }
     while (remembered.size > 200) remembered.delete(remembered.keys().next().value);
     seen.set(job.id,remembered);
-    if (!item.lines.size) return;
+    if (!item.urgentLines.size && !item.modelLines.size && !item.lines.size) {
+      if (job.click) clickGate = false;
+      return;
+    }
     items.set(job.id,item);
-    if ($('summary').checked && !modelInFlight) {
+    if (job.click || job.model) {
+      for (const [key,line] of added) {
+        const prior = destination === item.urgentLines ? item.modelLines : item.lines;
+        prior.delete(key);
+      }
+    }
+    if ($('summary').checked && !modelInFlight && !job.click && !job.model) {
       const raw = speechChunk(item.lines.values()).text;
       void modelDeadline(() => model.summarize('用不超过20个中文字概述：'+raw,modelSettings()),750).then(result => {
         if (result?.summary && items.get(item.id) === item) item.summary = {raw,text:clip(result.summary,30)};
       });
     }
+    if (job.click || job.model) void play(generation);
+    health();
   }
   async function analyze(token, settings) {
-    if (analyzing || !phaseIs(token) || !jobs.size) return;
-    const candidates = batch ? [...jobs.values()].filter(item => item.context) : jobs.values();
-    const job = choose(candidates);
-    if (!job) return;
-    jobs.delete(job.key);
-    analyzing = true;
-    health();
+    if (!phaseIs(token) || !jobs.size) return;
+    while (activeAnalyses < 3) {
+      const candidates = batch ? [...jobs.values()].filter(item => item.context || item.click) : jobs.values();
+      const job = choose(candidates);
+      if (!job) return;
+      jobs.delete(job.key);
+      activeAnalyses++;
+      health();
+      void analyzeJob(job,token,settings).catch(error => {
+        if (job.click) clickGate = false;
+        if (phaseIs(token)) note(job.title+' · 识别失败 '+error);
+      }).finally(() => {
+        activeAnalyses--;
+        health();
+        void analyze(generation,settings);
+        void play(generation);
+      });
+    }
+  }
+  async function analyzeJob(job,token,settings) {
     const started = performance.now();
     const read = image => core.invoke('ocr_run',{source:'image',image,settings});
-    try {
-      const readCurrent = () => {
-        const request = read(job.image);
-        ocrInFlight = request;
-        const clear = () => { if (ocrInFlight === request) ocrInFlight = undefined; };
-        void request.then(clear, clear);
-        return request;
-      };
-      const pending = ocrInFlight;
-      const toLines = response => {
-        const candidates = response.ocr?.lines;
-        return job.pointer && Array.isArray(candidates) && candidates.length
-          ? [...candidates].sort((a,b) => distanceToBox(a.box,job.pointer)-distanceToBox(b.box,job.pointer))
-            .flatMap(item => splitLines(item.text))
-          : splitLines(response.text);
-      };
-      const ocr = pending ? null : readCurrent().then(toLines);
-      const system = job.bounds ? core.invoke('simple_region_text',{
-        window:job.id, bounds:job.bounds, anchor:job.anchor,
-      }).then(lines => lines.flatMap(splitLines)) : Promise.resolve([]);
-      const preferred = await preferSystemText(system,ocr ?? Promise.resolve(null));
-      const {source} = preferred;
-      const lines = preferred.lines ?? await pending.catch(() => {}).then(() =>
-        phaseIs(token) ? readCurrent().then(toLines) : []);
-      if (!phaseIs(token) || !monitored.has(job.id)) return;
-      const rect = job.rect.join(',');
-      const earlier = baseline.get(job.key);
-      let previous = earlier?.rect === rect && earlier.source === source ? earlier.lines : null;
-      if (source === 'OCR' && job.previous && !previous && lines.length) previous = splitLines((await read(job.previous)).text);
-      if (!phaseIs(token) || !monitored.has(job.id)) return;
-      baseline.set(job.key,{rect,lines,source});
-      const fresh = novelLines(lines, previous ?? []);
-      if (fresh.length) enqueue(job,fresh);
-      else if (job.context) enqueue(job,[job.click?'点击位置附近没有识别到文字':'鼠标周边没有识别到文字，我会继续关注窗口变化']);
-      else if (!lines.length && job.area >= 85 && performance.now() - (lastVisual.get(job.id) ?? -Infinity) > 10000) {
-        lastVisual.set(job.id,performance.now());
-        const message = '画面发生变化，未识别到新增文字';
-        const key = keyOf(message);
-        enqueue(job,[message]);
-        const pending = items.get(job.id);
-        if (pending?.lines.has(key) && $('visual').checked && !modelInFlight) {
-          void modelDeadline(() => model.analyzeScreen(job.image, modelSettings()), 900).then(review => {
-            if (phaseIs(token) && review?.summary && items.get(job.id) === pending && pending.lines.has(key)) {
-              pending.lines.set(key,clip(review.summary,35));
-            }
-          });
-        }
+    const toLines = response => {
+      const candidates = response.ocr?.lines;
+      return job.pointer && Array.isArray(candidates) && candidates.length
+        ? [...candidates].sort((a,b) => distanceToBox(a.box,job.pointer)-distanceToBox(b.box,job.pointer))
+          .flatMap(item => splitLines(item.text))
+        : splitLines(response.text);
+    };
+    const ocr = read(job.image).then(toLines);
+    const system = job.bounds ? core.invoke('simple_region_text',{
+      window:job.id, bounds:job.bounds, anchor:job.anchor,
+    }).then(lines => lines.flatMap(splitLines)) : Promise.resolve([]);
+    let primaryReady = false;
+    let visionResolved = false, pendingVision;
+    const handleVision = async result => {
+      if (!phaseIs(token) || !$('visual').checked || !result?.speech?.trim()) return;
+      let modelLines = removeSpokenOverlap(job.id,splitLines(result.speech));
+      if (!modelLines.length) return;
+      let interrupted = false;
+      if (currentSpeech?.item.id === job.id && ['OCR','UIA'].includes(currentSpeech.source)) {
+        interrupted = true;
+        await interruptSpeech('model');
+        if (!phaseIs(token)) return;
+        modelLines = removeSpokenOverlap(job.id,modelLines);
       }
-      if (phaseIs(token)) note(job.title+' · '+(fresh.length?fresh.length+' 行新增':'无新增文字')+' · '+(source === 'UIA'?'Windows UIA':'OCR 兜底')+' · '+Math.round(performance.now()-started)+' ms');
-    } catch (error) { if (phaseIs(token)) note(job.title+' · 识别失败 '+error); }
-    finally {
-      analyzing = false;
-      health();
-      void analyze(generation, settings);
-      void play(generation);
+      modelLines = removeQueuedOverlap(job.id,modelLines);
+      if (!phaseIs(token)) return;
+      if (!modelLines.length) {
+        if (interrupted) void play(generation);
+        return;
+      }
+      enqueue({...job,model:true,priority:8,source:'LLM'},modelLines);
+      note(job.title+' · 视觉模型补充 '+modelLines.length+' 行');
+    };
+    scheduleVision(job,token,result => {
+      visionResolved = true;
+      if (!primaryReady) pendingVision = result;
+      else void handleVision(result);
+    });
+    const preferred = await preferSystemText(system,ocr);
+    if (!phaseIs(token) || !monitored.has(job.id)) {
+      if (job.click) clickGate = false;
+      return;
     }
+    const {lines,source} = preferred;
+    const rect = job.rect.join(',');
+    const earlier = baseline.get(job.key);
+    const previous = earlier?.rect === rect && earlier.source === source ? earlier.lines : null;
+    baseline.set(job.key,{rect,lines,source});
+    const fresh = job.click ? lines : removeSpokenOverlap(job.id,novelLines(lines,previous ?? []));
+    if (fresh.length) enqueue({...job,source},fresh);
+    else if (job.initial && !job.click) enqueue({...job,source},['鼠标周边暂时没有可读文字，我会继续关注热点']);
+    else if (!lines.length && job.area >= 85 && performance.now() - (lastVisual.get(job.id) ?? -Infinity) > 10000) {
+      lastVisual.set(job.id,performance.now());
+      enqueue({...job,source},['画面发生变化，正在分析局部内容']);
+    }
+    if (job.click && !fresh.length) enqueue({...job,click:true,source},['点击位置附近没有识别到文字']);
+    if (phaseIs(token)) note(job.title+' · '+(fresh.length?fresh.length+' 行新增':'无新增文字')+' · '+(source === 'UIA'?'Windows UIA':'OCR 兜底')+' · '+Math.round(performance.now()-started)+' ms');
+    primaryReady = true;
+    if (visionResolved && pendingVision) void handleVision(pendingVision);
   }
   function modelSettings() {
     return {...loadLocalModelSettings(),think:false,outputTokens:64};
@@ -531,42 +731,82 @@ export function mountSimple(panel, core, speech) {
   async function modelDeadline(request, ms) {
     if (modelInFlight) return null;
     modelInFlight = true;
-    const result = Promise.resolve().then(request).finally(() => { modelInFlight = false; });
+    const result = Promise.resolve().then(request).finally(() => {
+      modelInFlight = false;
+      void drainVisionQueue();
+    });
 
     let timer;
     try { return await Promise.race([result.catch(() => null),new Promise(resolve => { timer = setTimeout(resolve,ms,null); })]); }
     finally { clearTimeout(timer); }
   }
+  function mergeResume(item, lane, lines, position) {
+    const utterance = item.currentText;
+    const remainder = [...utterance].slice(position).join('').replace(/^[\p{P}\s]+/u,'').trim();
+    const queued = items.get(item.id) ?? {...item,urgentLines:new Map(),modelLines:new Map(),lines:new Map()};
+    const values = [...(keyOf(remainder) ? [remainder] : []),...lines].filter(line => keyOf(line));
+    const target = lane === 'urgentLines' ? queued.urgentLines : lane === 'modelLines' ? queued.modelLines : queued.lines;
+    const existing = new Map([...values.map(line => [keyOf(line),line]),...target]);
+    if (target === queued.urgentLines) queued.urgentLines = existing;
+    else if (target === queued.modelLines) queued.modelLines = existing;
+    else queued.lines = existing;
+    queued.continuing = true;
+    queued.currentText = undefined;
+    queued.priority = Math.max(queued.priority ?? 0,item.priority ?? 0);
+    items.set(item.id,queued);
+  }
   async function play(token) {
-    if (speaking || announcement || !phaseIs(token) || !readingAllowed() || !items.size) return;
+    if (speaking || announcement || clickGate || !phaseIs(token) || !readingAllowed() || !items.size) return;
     const item = choose(items.values());
+    const lane = item.urgentLines.size ? 'urgentLines' : item.modelLines.size ? 'modelLines' : 'lines';
+    const currentLane = item[lane];
+    if (!currentLane?.size) { items.delete(item.id); return; }
     items.delete(item.id);
+    const {text:rawText,rest} = speechChunk(currentLane.values());
+    const heading = item.continuing ? '' : clip(item.title,12)+'。';
+    const spokenText = heading+rawText;
+    const laneRest = new Map(rest.map(line => [keyOf(line),line]));
+    const next = {
+      ...item,
+      urgentLines:lane === 'urgentLines' ? laneRest : new Map(item.urgentLines),
+      modelLines:lane === 'modelLines' ? laneRest : new Map(item.modelLines),
+      lines:lane === 'lines' ? laneRest : new Map(item.lines),
+    };
+    if (next.urgentLines.size || next.modelLines.size || next.lines.size) {
+      next.priority = next.urgentLines.size ? 9 : next.modelLines.size ? 8 : next.normalPriority ?? 1;
+      next.continuing = true;
+      items.set(item.id,next);
+    }
+    if (!phaseIs(token) || (item.id !== 0 && !monitored.has(item.id))) return;
     speaking = true;
+    const source = item.summary?.raw === rawText ? 'SUMMARY' : lane === 'urgentLines' ? item.urgentSource : lane === 'modelLines' ? item.modelSource : item.source ?? 'OCR';
+    const current = {item,lane,source,currentText:spokenText,interruptedBy:null,
+      done:null,finish:null};
+    current.done = new Promise(resolve => { current.finish = resolve; });
+    currentSpeech = current;
+    item.currentText = spokenText;
     health();
     try {
-      const {text:rawText,rest} = speechChunk(item.lines.values());
-      const heading = item.continuing ? '' : clip(item.title,12)+'。';
-      const text = item.summary?.raw === rawText ? item.summary.text : rawText;
-      if (rest.length) {
-        items.set(item.id,{...item,lines:new Map(rest.map(line => [keyOf(line),line])),
-          continuing:true,eligibleAt:performance.now()});
-      }
-      if (!phaseIs(token) || (item.id !== 0 && !monitored.has(item.id))) return;
-      const completion = await speech.play(heading+text, () => {
+      const progress = await speech.play(spokenText,() => {
         audible = true;
         note(item.title+' · 开始播放 · 检测至播放 '+Math.round(performance.now()-item.at)+' ms');
-      }, () => phaseIs(token) && readingAllowed(), cueUntil);
-      if (!audible && completion === undefined && phaseIs(token) && !readingAllowed()) {
-        const pending = items.get(item.id);
-        const recovered = new Map([[keyOf(rawText),rawText], ...(pending?.lines ?? [])]);
-        items.set(item.id,{...item,...pending,lines:recovered,continuing:item.continuing});
+      },() => phaseIs(token) && readingAllowed(),cueUntil);
+      const position = Math.max(0,Math.min(Array.from(spokenText).length,Number(progress?.position) || 0));
+      const spokenPart = [...rawText].slice(Math.max(0,position-Array.from(heading).length)).join('');
+      if (progress?.finished) rememberSpoken(item.id,rawText);
+      else if (spokenPart) rememberSpoken(item.id,spokenPart);
+      if (!progress?.finished && current.interruptedBy && phaseIs(token)) {
+        const laneToResume = lane;
+        mergeResume({...item,currentText:spokenText},laneToResume,[...laneRest.values()],position);
       }
-      if (audible && phaseIs(token)) note(item.title+(completion === 'ended'?' · 朗读已结束':' · 朗读中止或输出异常'));
+      if (audible && phaseIs(token)) note(item.title+(progress?.finished?' · 朗读已结束':' · 朗读已急停'));
     } catch (error) { if (phaseIs(token)) note('播报失败 · '+error); }
     finally {
       speaking = audible = false;
+      if (currentSpeech === current) currentSpeech = undefined;
+      current.finish();
       health();
-      void play(generation);
+      if (current.interruptedBy !== 'model') void play(generation);
     }
   }
   function observeEyes(report) {
@@ -579,12 +819,24 @@ export function mountSimple(panel, core, speech) {
       report.closedLimits && '闭眼阈值 '+report.closedLimits.map(n=>n.toFixed(2)).join(' / ')].filter(Boolean).join(' · ');
     if (report.error) reportError('camera',report.error);
     const now = performance.now();
+    if (phase === 'closed' && (!report.running || report.eyeSource === 'noFace')) {
+      closedAt = openAt = undefined;
+      note('未检测到人脸，已急停读屏');
+      setPhase('unknown');
+      void core.invoke('simple_frames',{windows:[]}).catch(error=>reportError('release',String(error)));
+      return;
+    }
     const closedEvidence = report.running && report.eyeState === 'closed';
     if (closedEvidence) { closedAt ??= now; lastClosedEvidence = now; }
     const briefGap = report.running && report.eyeSource === 'uncertain' && closedAt !== undefined && now-lastClosedEvidence <= 450;
     if (!closedEvidence && !briefGap) closedAt = undefined;
     const openEvidence = report.running && report.eyeState === 'open';
-    if (openEvidence) openAt ??= now;
+    if (openEvidence) {
+      if (openAt === undefined) {
+        openAt = now;
+        if (phase === 'closed') void interruptSpeech('eye-open');
+      }
+    }
     else openAt = undefined;
     const waitingForOpen = openEvidence && lastEye === 'closed' && now-openAt < 100;
     const next = (closedEvidence && now-closedAt >= detection.confirmMs) || ((briefGap || waitingForOpen) && phase === 'closed')
@@ -615,6 +867,22 @@ export function mountSimple(panel, core, speech) {
         observeEyes({running:false,error:String(error)});
       }
     } finally { previewPolling = false; }
+  }
+  function queueIdleSweep() {
+    if (jobs.size || items.size || activeAnalyses || !frames.size) return;
+    const entries = [...frames.entries()].filter(([id]) => monitored.has(id));
+    if (!entries.length) return;
+    const bands = [
+      [0, 0, GRID[0], Math.ceil(GRID[1] * 0.42)],
+      [0, Math.floor(GRID[1] * 0.28), GRID[0], Math.ceil(GRID[1] * 0.72)],
+      [0, Math.floor(GRID[1] * 0.58), GRID[0], GRID[1]],
+    ];
+    const index = sweepCursor % (entries.length * bands.length);
+    sweepCursor++;
+    const [id, frame] = entries[Math.floor(index / bands.length)];
+    const band = index % bands.length;
+    const title = desktop.windows.find(win => win.id === id)?.title ?? '窗口 ' + id;
+    queueRegion(id, title, frame.image, null, {rect: bands[band], relevant: false}, 'sweep:' + band, null);
   }
   async function tick() {
     if (!active || scanning || performance.now() < nextScan) return;
@@ -655,6 +923,7 @@ export function mountSimple(panel, core, speech) {
         if (phaseIs(token)) readClick();
       }
       finally { batch = false; }
+      queueIdleSweep();
       void analyze(token,settings);
       void play(token);
       health();

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {choose, changedRegion, changedRegions, distanceToBox, novelLines, eyeAnnouncement, stopOnEyeTransition, canStartReading, preferSystemText, speechChunk} from '../ui/simple.js';
+import {choose, changedRegion, changedRegions, distanceToBox, novelLines, skipSpokenLines, eyeAnnouncement, stopOnEyeTransition, canStartReading, preferSystemText, speechChunk} from '../ui/simple.js';
 
 test('mouse relevance prioritizes the conversation region over larger sidebar changes', () => {
   const before = new Uint8ClampedArray(120 * 68 * 4);
@@ -95,4 +95,21 @@ test('a long title stays whole and queued content drains without losing a tail',
     rest = chunk.rest;
   }
   assert.equal(playback, paragraph + 'tail');
+});
+
+test('skipSpokenLines omits substrings and minor OCR jitter from spoken history', () => {
+  const history = ['构建已经结束，测试全部通过了，等待发布'];
+  assert.deepEqual(
+    skipSpokenLines(['测试全部通过了', '构建已经结束，测试全部通过了，等待发市', '全新告警信息'], history),
+    ['全新告警信息'],
+  );
+});
+
+test('click and LLM priorities preempt background sweep and diff items', () => {
+  const sweep = {id:1, priority:0, at:10};
+  const diff = {id:2, priority:2, at:20};
+  const model = {id:3, priority:8, at:30};
+  const click = {id:4, priority:9, at:40};
+  assert.equal(choose([sweep, diff, model]).id, 3);
+  assert.equal(choose([sweep, diff, model, click]).id, 4);
 });
